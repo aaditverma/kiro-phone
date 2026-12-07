@@ -1,0 +1,181 @@
+// Checks the phone screens' approvals controls with web/app.js loaded headless
+// (a small DOM stub and a fake server; no browser, nothing real is touched):
+// the footer switch belongs to the workspace on screen and is greyed out on a
+// view-only one; the side menu shows On / Off / View only and the days left.
+// Run: node tests/footer_check.js
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+class El {
+  constructor(id, tag) {
+    this.id = id || ""; this.tagName = tag || "div";
+    this.className = ""; this._text = ""; this.hidden = false; this.disabled = false;
+    this.style = {}; this.attrs = {}; this.children = []; this.onclick = null; this.title = "";
+  }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  get textContent() { return this._text; }
+  set innerHTML(v) { this._text = ""; this.children = []; }
+  get innerHTML() { return ""; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k]; }
+  appendChild(c) { this.children.push(c); return c; }
+  addEventListener() {}
+}
+
+const byId = {};
+const document = {
+  hidden: false,
+  body: { scrollHeight: 0 },
+  getElementById: (id) => byId[id] || (byId[id] = new El(id)),
+  createElement: (t) => new El("", t),
+  createTextNode: (t) => { const e = new El("", "#text"); e.textContent = t; return e; },
+  createDocumentFragment: () => new El("", "#fragment"),
+  addEventListener() {},
+};
+const store = { kp_project: "vo" };   // start on a view-only workspace
+const localStorage = {
+  getItem: (k) => (k in store ? store[k] : null),
+  setItem: (k, v) => { store[k] = String(v); },
+};
+
+// the fake server: main (always enabled), alpha (enabled, 7 days), site (not enabled)
+const server = { on: new Set(), arming: new Set() };
+const posts = [];
+const PROJECTS = [
+  { key: "mn", name: "main", chats: 21, working: 0, needs: 0, approvable: true, left: "no expiry", until: null },
+  { key: "ab", name: "alpha", chats: 1, working: 0, needs: 0, approvable: true, left: "7 days left", until: 1999999999 },
+  { key: "vo", name: "site", chats: 1, working: 0, needs: 0, approvable: false, left: null, until: null },
+];
+const projectsNow = () => PROJECTS.map((p) => Object.assign({}, p, { on: server.on.has(p.key), arming: server.arming.has(p.key) }));
+const stateNow = () => ({ approvals: server.on.size > 0, on: Array.from(server.on), arming: Array.from(server.arming), pending: [] });
+function reply(data, status) {
+  status = status || 200;
+  return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) });
+}
+function fetch(url, opts) {
+  if (opts && opts.method === "POST") {
+    const body = JSON.parse(opts.body || "{}");
+    posts.push({ url, body });
+    if (url === "/api/approvals") {
+      if (!body.project) return reply({ error: "Reload the app." }, 400);
+      const p = PROJECTS.find((x) => x.key === body.project);
+      if (p && p.approvable) {
+        if (body.on) server.on.add(p.key); else { server.on.delete(p.key); server.arming.delete(p.key); }
+      }
+      return reply({ project: body.project, on: server.on.has(body.project), approvals: server.on.has(body.project) });
+    }
+    if (url === "/api/disconnect") { server.on.clear(); server.arming.clear(); return reply({ approvals: false }); }
+    return reply({});
+  }
+  if (url === "/api/projects") return reply({ projects: projectsNow() });
+  if (url.indexOf("/api/chats") === 0) {
+    const key = decodeURIComponent(url.split("project=")[1] || "") || "mn";
+    const p = PROJECTS.find((x) => x.key === key);
+    const chats = [{ id: "c-" + key, title: "chat in " + key, state: "idle", waiting: null, activity: null,
+                     preview: "hi", ago: "1m ago", folderId: null, needs: 0 }];
+    return reply({ chats, folders: [], project: { key, approvable: !!(p && p.approvable), left: p ? p.left : null }, state: stateNow() });
+  }
+  if (url === "/api/state") return reply(stateNow());
+  return Promise.reject(new Error("unexpected " + url));
+}
+
+const ctx = vm.createContext({
+  document, localStorage, fetch, console,
+  window: { scrollTo() {}, innerHeight: 800, scrollY: 0 },
+  setInterval: () => 1, clearInterval() {}, setTimeout,
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "web", "app.js"), "utf8"), ctx, { filename: "app.js" });
+
+const flush = () => new Promise((r) => setTimeout(r, 30));
+const sw = () => byId["appr-switch"];
+const label = () => byId["appr-label"].textContent;
+const footer = () => byId.footer.className;
+const header = () => byId.sub.textContent;
+function row(name) {
+  for (const r of byId.projects.children) {
+    if (r.children[1] && r.children[1].children[0].textContent === name) return r;
+  }
+  return null;
+}
+const tagOf = (name) => (row(name) ? row(name).children[2].textContent : null);
+const subOf = (name) => (row(name) ? row(name).children[1].children[1].textContent : null);
+const isOnSwitch = () => sw().className.indexOf(" on") >= 0;
+
+const fails = [];
+function check(name, ok, info) {
+  console.log((ok ? "PASS " : "FAIL ") + name + (ok || info == null ? "" : "  [" + info + "]"));
+  if (!ok) fails.push(name);
+}
+
+(async () => {
+  await flush();
+  // 1. a view-only workspace, nothing on
+  check("view only: switch disabled", sw().disabled === true);
+  check("view only: label says View only", label() === "View only", label());
+  check("view only: footer marked view-only", footer().indexOf("view-only") >= 0, footer());
+  check("side menu: site is View only", tagOf("site") === "View only", tagOf("site"));
+  check("side menu: main is Off, no expiry", tagOf("main") === "Off" && subOf("main") === "21 chats \u00B7 no expiry",
+        tagOf("main") + " / " + subOf("main"));
+  check("side menu: alpha is Off, 7 days left", tagOf("alpha") === "Off" && subOf("alpha") === "1 chat \u00B7 7 days left",
+        tagOf("alpha") + " / " + subOf("alpha"));
+  check("header: site shows chats and folders", header() === "1 chat \u00B7 0 folders", header());
+
+  // 2. main switched on elsewhere; still on the view-only screen
+  server.on.add("mn");
+  ctx.pollState();
+  await flush();
+  check("view only + main on: switch stays off and greyed", !isOnSwitch() && sw().disabled === true, sw().className);
+  check("view only + main on: dot not green", byId["appr-dot"].className.indexOf(" on") < 0, byId["appr-dot"].className);
+  check("side menu: main turns On", tagOf("main") === "On", tagOf("main"));
+
+  // 3. tapping the greyed switch sends nothing
+  sw().onclick();
+  await flush();
+  check("view only: tap sends no request", posts.length === 0, JSON.stringify(posts));
+
+  // 4. an enabled workspace: its own switch
+  ctx.selectProject("ab", "alpha");
+  await flush();
+  check("alpha: switch enabled, label Approvals", sw().disabled === false && label() === "Approvals", label());
+  check("alpha: switch off though main is on", !isOnSwitch(), sw().className);
+  check("alpha: header shows days left", header() === "1 chat \u00B7 7 days left", header());
+  sw().onclick();
+  await flush();
+  const last = posts[posts.length - 1] || {};
+  check("alpha: tap switches alpha (not main) on", last.url === "/api/approvals" && last.body.project === "ab" && last.body.on === true,
+        JSON.stringify(last));
+  check("alpha: switch shows on", isOnSwitch(), sw().className);
+  check("side menu: alpha On, main still On", tagOf("alpha") === "On" && tagOf("main") === "On", tagOf("alpha") + "/" + tagOf("main"));
+
+  // 5. arming shows in the side menu
+  server.arming.add("ab");
+  ctx.pollProjects();
+  await flush();
+  check("side menu: alpha says it starts at its next command", (subOf("alpha") || "").indexOf("starts at its next command") >= 0, subOf("alpha"));
+
+  // 6. main works as before
+  ctx.selectProject("mn", "main");
+  await flush();
+  check("main: switch shows on", isOnSwitch() && sw().disabled === false, sw().className);
+  check("main: header shows folders, no expiry text", header() === "1 chat \u00B7 0 folders", header());
+  sw().onclick();
+  await flush();
+  const last2 = posts[posts.length - 1] || {};
+  check("main: tap switches main off", last2.body && last2.body.project === "mn" && last2.body.on === false, JSON.stringify(last2));
+  check("main: off, alpha still on", !isOnSwitch() && tagOf("main") === "Off" && tagOf("alpha") === "On",
+        sw().className + " " + tagOf("main") + "/" + tagOf("alpha"));
+
+  // 7. Disconnect from a view-only screen turns everything off
+  ctx.selectProject("vo", "site");
+  await flush();
+  byId.disconnect.onclick();
+  await flush();
+  check("Disconnect: request sent", posts[posts.length - 1].url === "/api/disconnect");
+  check("Disconnect: every workspace Off", tagOf("alpha") === "Off" && tagOf("main") === "Off" && server.on.size === 0,
+        tagOf("alpha") + "/" + tagOf("main"));
+
+  console.log(fails.length ? "\n" + fails.length + " FAILED" : "\nALL PASSED");
+  process.exit(fails.length ? 1 : 0);
+})();

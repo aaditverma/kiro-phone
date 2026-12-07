@@ -1,0 +1,123 @@
+# Kiro Phone: timeline
+
+What was decided and built, in order. Phases run one after another, with dates where
+they were noted. "Now → next" at the bottom is where things stand.
+
+---
+
+### Phase 0: The idea
+- See this Mac's local Kiro chats on a phone. Kiro's mobile app only shows cloud
+  sessions, and local chats are files under `~/.kiro/`.
+- **Decided:** a small app served from the Mac. Same Wi-Fi first, other networks later.
+
+### Phase 1: Shape of the thing
+- Looked at an older remote-control extension as a starting point. Its session reading
+  and approvals no longer matched Kiro 1.4.86, so it stayed a reference only.
+- **Decided:** a web app (PWA), not an APK. Samsung's Auto Blocker blocks sideloaded
+  APKs, and Chrome only installs a PWA full screen over https.
+
+### Phase 2: What "control" means
+- Sending prompts from the phone was tabled. Approving commands was kept.
+- Kiro has no command or API that answers a chat's Allow prompt. Only a PreToolUse hook
+  can gate a command, and a hook can ask or block but never grant. A throwaway probe
+  extension confirmed it.
+- **Decided:** three states per workspace. Off = viewing only. On = the workspace's
+  rules become allow-everything and the hook sends every shell command to the phone.
+  Disconnected = everything off. The rules are switched by the server you run, never by
+  the Kiro agent.
+
+### Phase 3: Plan for other networks
+- **Decided:** Tailscale, for reaching the Mac away from home Wi-Fi and for https.
+
+### Phase 4: UI design
+- Dark "Quiet+" mockups. Locked: the footer (Approvals switch and Disconnect, grey when
+  off), the approval sheet that slides up, and the project name in the header.
+
+### Phase 5: Viewer (built, live)
+- Read-only chat list grouped into Session Folders, Active and Needs you filters, Read
+  more/less, and the scroll position kept.
+
+### Phase 6: Approving from the phone (built, live)
+- `server.py` and `gate.py`, tested against temp files first. The server runs detached
+  and installs the global hook when it starts.
+- Found: the hook also gates the agent's own chat while that workspace's approvals are on.
+
+### Phase 7: Per-chat approvals
+- The hook's input carries `session_id` and `cwd`, so each command is tied to its chat.
+- A waiting command turns that chat amber, and the sheet rises inside that chat. Added
+  the Needs you filter. "Working" comes from `session.json` (`status == "in_progress"`).
+
+### Phase 8: Markdown and polish
+- Messages showed raw `**` and backticks. Added `mask_ml()`, which keeps line breaks, and
+  a small, safe Markdown renderer (bold, italic, code, headings, lists; `snake_case` is
+  left alone).
+
+### Phase 9: Every project
+- **Decided:** list every project with Kiro chats in a left side menu, one project on
+  screen at a time. Only the main workspace could approve then; the rest were view only.
+  Grouped by `workspacePaths`; added `/api/projects` and `?project=`.
+
+### Phase 10: Full screen
+- Fixed the sheet and footer layout and added the standalone page tags.
+- **Decided:** Native Alpha (an open-source Play Store wrapper) gives the full-screen
+  feel on Android until https arrives.
+
+### Phase 11: Decisions that shaped the rest
+- Prompting from the phone: parked. Kiro has no way to start a turn in a running local
+  chat.
+- Approvals: the per-command flow stays as it is.
+- Notifications: possible through a relay such as ntfy, but tabled.
+- The app stands alone: its own folder, its own Kiro workspace and its own repo.
+
+### Phase 12: Approvals per workspace (5 to 7 Dec)
+- Moved into its own `~/kiro-phone` workspace.
+- **Decided:** other workspaces can ask for approvals, but none permanently. The main
+  workspace stays enabled. Any other is enabled from the Mac with
+  `approvals enable <name>`, for a week by default, and then lapses. The phone can
+  switch an enabled workspace on and off, but it can't enable or extend one.
+- Fixed: the footer switch changed the main workspace from any screen. It now belongs to
+  the workspace on screen and is greyed out where that workspace is view only.
+- Fixed: an unanswered command ran after 60 s (the hook's default timeout), and Kiro's
+  memory tool reached the phone as a "command".
+- Found: Kiro runs no hooks in an untrusted window and reads trust once per window. So a
+  workspace gets allow-everything only after one of its own commands reaches the gate
+  ("arming").
+- Added: the Mac stays awake while approvals are on, and `approvals link` prints the
+  phone link for the current network.
+- A Mac restart wiped the first build, which sat in /tmp. It was rebuilt inside
+  `~/kiro-phone`, tested and put live on 7 Dec.
+
+### Phase 13: Moving chats between folders (7 Dec)
+- Confirmed live: with a workspace switched on, a command waited on the phone and ran
+  only after Allow. The memory tool passed straight through.
+- Built: press and hold a chat for a "Move to folder" sheet (that project's folders and
+  No folder), with Undo. The server rewrites one entry in the Session Folders
+  `layout.json` the way the extension saves it, so the extension needed no change.
+  Renaming chats was dropped, since Kiro does that.
+
+### Phase 14: Reaching the Mac from anywhere (7 Dec, in progress)
+- The phone's own hotspot works: the Mac joins it and the app loads.
+- Tailscale is on hold.
+- A Cloudflare quick tunnel connected out and served a test page.
+- **Decided:** ngrok's free plan for now, Cloudflare with an own domain later (paid).
+- **Built:** an access-key wall in front of the app that only guards off-network (tunnel)
+  requests — a 48-hour key the Mac generates and the phone types in. Disconnect became a
+  logout. The ngrok agent and a start script are in place. Still to do: sign in to ngrok
+  with a free authtoken, then it runs end to end.
+
+### Phase 15: On GitHub (7 Dec)
+- First commit to a private GitHub repo: the app as it was before the access-key work.
+- The code names no project. The main workspace is set in `local.json` on the Mac,
+  which git leaves out, and a check before every commit stops private names, addresses
+  and keys from going in.
+- The README is now a setup guide.
+- The working notes stay on the Mac. This file is the clean copy of the timeline.
+
+### Now → next
+- **Now:** viewing, per-workspace approvals and moving chats are live on the home Wi-Fi
+  and on the phone's hotspot.
+- **In progress:** reaching the Mac from any network. The access key is built and live;
+  it just needs the free ngrok authtoken to run end to end.
+- **Next:** start on login (a launchd agent is ready to switch on).
+- **Later, once approvals work across networks:** notifications, styling, and prompting
+  from the phone.

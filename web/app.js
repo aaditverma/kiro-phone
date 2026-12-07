@@ -1,0 +1,647 @@
+"use strict";
+// Kiro Phone. Views this project's chats (grouped into your folders, filterable
+// by All / Active / Needs you). When Approvals is on, each command is routed to
+// the chat it came from; you open that chat to approve or reject it there.
+
+var LIST_POLL = 4000;
+var DETAIL_POLL = 3000;
+var STATE_POLL = 2000;
+var NONE = "__none__";
+var LONG_CHARS = 320;
+
+var openId = null;
+var timer = null;
+var filter = loadFilter();
+var lastData = { chats: [], folders: [] };
+var collapsed = loadCollapsed();
+var expandedIds = new Set();
+
+var appr = false;      // the project on screen has its approvals on
+var onKeys = [];       // every project whose approvals are on
+var pending = [];
+var tucked = false;
+var shownId = null;
+var lastPendingKey = "";
+var moveChat = null;   // the chat whose "move to folder" sheet is open
+var toastTimer = null;
+
+var projectKey = loadProjectKey();
+var projectName = "";
+var projects = [];
+
+var el = function (id) { return document.getElementById(id); };
+
+function loadCollapsed() { try { return new Set(JSON.parse(localStorage.getItem("kp_collapsed") || "[]")); } catch (e) { return new Set(); } }
+function saveCollapsed() { try { localStorage.setItem("kp_collapsed", JSON.stringify(Array.from(collapsed))); } catch (e) {} }
+function loadFilter() { try { return localStorage.getItem("kp_filter") || "all"; } catch (e) { return "all"; } }
+function saveFilter() { try { localStorage.setItem("kp_filter", filter); } catch (e) {} }
+function loadProjectKey() { try { return localStorage.getItem("kp_project") || null; } catch (e) { return null; } }
+function saveProjectKey() { try { if (projectKey) localStorage.setItem("kp_project", projectKey); } catch (e) {} }
+function setHeading() { el("heading").textContent = projectName || "Chats"; }
+
+function setConn(ok) { el("conn").className = "conn " + (ok ? "ok" : "bad"); }
+
+function api(path) {
+  return fetch(path, { credentials: "same-origin" }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); });
+}
+function post(path, body) {
+  return fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })
+    .then(function (r) {
+      if (!r.ok) return r.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.error || ("" + r.status)); });
+      return r.json();
+    });
+}
+function text(tag, cls, s) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (s != null) e.textContent = s;
+  return e;
+}
+function pill(state) {
+  var labels = { working: "Working", waiting: "Needs you", idle: "Idle" };
+  return text("span", "pill " + state, labels[state] || state);
+}
+
+function makeCard(c) {
+  var card = text("button", "card");
+  attachLongPress(card, c);
+  var top = text("div", "card-top");
+  top.appendChild(text("span", "title", c.title));
+  top.appendChild(text("span", "when", c.ago));
+  card.appendChild(top);
+  card.appendChild(pill(c.state));
+  if (c.state === "waiting" && c.waiting) card.appendChild(text("div", "wait-line", "Needs you · " + c.waiting));
+  else if (c.state === "working" && c.activity) card.appendChild(text("div", "line activity", c.activity));
+  else if (c.preview) card.appendChild(text("div", "line", c.preview));
+  return card;
+}
+
+// ---- move a chat to a folder (long-press a card; right-click on desktop) ----
+// A tap opens the chat; a half-second hold opens the "Move to folder" sheet.
+// Moving only rewrites which folder the chat is in, via the server; it never
+// touches the chat or Kiro itself.
+
+function attachLongPress(card, c) {
+  var timer = null, fired = false, sx = 0, sy = 0;
+  function clear() { if (timer) { clearTimeout(timer); timer = null; } }
+  card.addEventListener("touchstart", function (e) {
+    fired = false;
+    var t = e.touches[0]; sx = t.clientX; sy = t.clientY;
+    timer = setTimeout(function () {
+      fired = true;
+      try { if (window.navigator && navigator.vibrate) navigator.vibrate(15); } catch (err) {}
+      openMove(c);
+    }, 500);
+  }, { passive: true });
+  card.addEventListener("touchmove", function (e) {
+    var t = e.touches[0];
+    if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) clear();  // a scroll, not a hold
+  }, { passive: true });
+  card.addEventListener("touchend", clear, { passive: true });
+  card.addEventListener("touchcancel", clear, { passive: true });
+  card.oncontextmenu = function (e) { e.preventDefault(); fired = true; openMove(c); };
+  card.onclick = function () { if (fired) { fired = false; return; } openDetail(c.id); };
+}
+
+function folderNameOf(id) {
+  var folders = (lastData && lastData.folders) || [];
+  for (var i = 0; i < folders.length; i++) { if (folders[i].id === id) return folders[i].name; }
+  return null;
+}
+
+function openMove(c) {
+  if (!c) return;
+  if (moveChat && moveChat.id === c.id && el("move-sheet").className.indexOf("open") >= 0) return;
+  moveChat = c;
+  el("move-sub").textContent = c.title;
+  renderMoveList(c);
+  el("move-scrim").className = "move-scrim open";
+  el("move-sheet").className = "move-sheet open";
+}
+
+function closeMove() {
+  moveChat = null;
+  el("move-scrim").className = "move-scrim";
+  el("move-sheet").className = "move-sheet";
+}
+
+function renderMoveList(c) {
+  var box = el("move-list");
+  box.innerHTML = "";
+  var folders = (lastData && lastData.folders) || [];
+  folders.forEach(function (f) {
+    var b = text("button", "move-opt" + (c.folderId === f.id ? " cur" : ""));
+    b.appendChild(text("span", null, f.name));
+    if (c.folderId === f.id) b.appendChild(text("span", "tick", "\u2713"));
+    b.onclick = function () { doMove(c, f.id, f.name); };
+    box.appendChild(b);
+  });
+  var none = text("button", "move-opt move-none" + (!c.folderId ? " cur" : ""));
+  none.appendChild(text("span", null, "No folder"));
+  if (!c.folderId) none.appendChild(text("span", "tick", "\u2713"));
+  none.onclick = function () { doMove(c, null, null); };
+  box.appendChild(none);
+  if (!folders.length) {
+    box.appendChild(text("div", "move-empty", "This project has no folders yet. Make one in Kiro's Session Folders tab, then long-press a chat to file it."));
+  }
+}
+
+function doMove(c, folderId, folderName) {
+  var prev = c.folderId || null;
+  if ((folderId || null) === prev) { closeMove(); return; }  // already there
+  post("/api/move", { chatId: c.id, folderId: folderId || null }).then(function (r) {
+    closeMove();
+    c.folderId = folderId || null;
+    (lastData.chats || []).forEach(function (x) { if (x.id === c.id) x.folderId = folderId || null; });
+    if (openId === null) renderList(lastData);
+    pollList();
+    showToast(folderId ? ("Moved to " + (folderName || r.folderName || "folder")) : "Removed from folder",
+      function () { doMove(c, prev, folderNameOf(prev)); });
+  }).catch(function (e) {
+    closeMove();
+    showToast((e && e.message) ? e.message : "Couldn't move it", null);
+  });
+}
+
+function showToast(msg, undoFn) {
+  el("toast-msg").textContent = msg;
+  var u = el("toast-undo");
+  u.hidden = !undoFn;
+  u.onclick = undoFn ? function () { hideToast(); undoFn(); } : null;
+  el("toast").hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, 5000);
+}
+
+function hideToast() {
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  el("toast").hidden = true;
+}
+
+// Render a (small, safe) subset of Markdown: fenced code, headings, bullet and
+// numbered lists, paragraphs (internal line breaks kept), inline code, bold and
+// *italic*. Everything goes through textContent / createTextNode - never
+// innerHTML - so chat text can never inject markup.
+function renderMarkdown(container, src) {
+  var lines = String(src || "").split("\n");
+  var i = 0;
+  while (i < lines.length) {
+    var line = lines[i];
+    if (/^\s*```/.test(line)) {
+      var buf = []; i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i++; }
+      if (i < lines.length) i++;
+      var pre = text("pre", "md-pre mono"); pre.textContent = buf.join("\n");
+      container.appendChild(pre); continue;
+    }
+    if (/^\s*$/.test(line)) { i++; continue; }
+    var h = line.match(/^\s*(#{1,6})\s+(.*)$/);
+    if (h) { var hd = text("div", "md-h"); inlineMd(hd, h[2]); container.appendChild(hd); i++; continue; }
+    if (/^\s*[-*]\s+/.test(line)) {
+      var ul = text("ul", "md-ul");
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) { var li = text("li"); inlineMd(li, lines[i].replace(/^\s*[-*]\s+/, "")); ul.appendChild(li); i++; }
+      container.appendChild(ul); continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      var ol = text("ol", "md-ol");
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) { var oli = text("li"); inlineMd(oli, lines[i].replace(/^\s*\d+\.\s+/, "")); ol.appendChild(oli); i++; }
+      container.appendChild(ol); continue;
+    }
+    var para = [];
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*```/.test(lines[i]) &&
+           !/^\s*#{1,6}\s+/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i])) { para.push(lines[i]); i++; }
+    var p = text("div", "md-p");
+    for (var j = 0; j < para.length; j++) { if (j) p.appendChild(document.createElement("br")); inlineMd(p, para[j]); }
+    container.appendChild(p);
+  }
+}
+
+function inlineMd(parent, str) {
+  String(str).split(/(`[^`]+`)/).forEach(function (part) {
+    if (!part) return;
+    if (part.length >= 2 && part.charAt(0) === "`" && part.charAt(part.length - 1) === "`") {
+      parent.appendChild(text("span", "md-code mono", part.slice(1, -1)));
+    } else { mdBold(parent, part); }
+  });
+}
+
+function mdBold(parent, str) {
+  str.split(/(\*\*[^*]+\*\*)/).forEach(function (part) {
+    if (!part) return;
+    var m = part.match(/^\*\*([^*]+)\*\*$/);
+    if (m) { var strong = text("strong"); mdItalic(strong, m[1]); parent.appendChild(strong); }
+    else { mdItalic(parent, part); }
+  });
+}
+
+// *italic* only (underscores are left alone so snake_case identifiers survive);
+// the stars must hug non-space text, so "a * b" is not treated as emphasis.
+function mdItalic(parent, str) {
+  var re = /\*(\S|\S[^*]*?\S)\*/g, last = 0, m;
+  while ((m = re.exec(str)) !== null) {
+    if (m.index > last) parent.appendChild(document.createTextNode(str.slice(last, m.index)));
+    parent.appendChild(text("em", null, m[1]));
+    last = m.index + m[0].length;
+  }
+  if (last < str.length) parent.appendChild(document.createTextNode(str.slice(last)));
+}
+
+function messageBody(it) {
+  var md = text("div", "md");
+  renderMarkdown(md, it.text || "");
+  if ((it.text || "").length <= LONG_CHARS) return md;
+  var wrap = text("div"), btn = text("button", "more-btn");
+  function apply() { var o = expandedIds.has(it.id); md.className = "md" + (o ? "" : " clamped"); btn.textContent = o ? "Read less" : "Read more"; }
+  btn.onclick = function (e) { e.stopPropagation(); if (expandedIds.has(it.id)) expandedIds.delete(it.id); else expandedIds.add(it.id); apply(); };
+  apply(); wrap.appendChild(md); wrap.appendChild(btn); return wrap;
+}
+
+function groupState(chats) {
+  if (chats.some(function (c) { return c.state === "waiting"; })) return "waiting";
+  if (chats.some(function (c) { return c.state === "working"; })) return "working";
+  return "";
+}
+
+function section(key, name, chats) {
+  var wrap = text("div", "folder");
+  var isOpen = !collapsed.has(key);
+  var head = text("button", "folder-head");
+  var chev = text("span", "chev" + (isOpen ? "" : " closed"), "\u203A");
+  head.appendChild(chev);
+  head.appendChild(text("span", "folder-name", name));
+  var gs = groupState(chats);
+  if (gs) head.appendChild(text("span", "folder-dot " + gs));
+  head.appendChild(text("span", "folder-count", String(chats.length)));
+  var body = text("div", "folder-body");
+  if (!isOpen) body.style.display = "none";
+  chats.forEach(function (c) { body.appendChild(makeCard(c)); });
+  head.onclick = function () {
+    if (collapsed.has(key)) { collapsed.delete(key); body.style.display = ""; chev.className = "chev"; }
+    else { collapsed.add(key); body.style.display = "none"; chev.className = "chev closed"; }
+    saveCollapsed();
+  };
+  wrap.appendChild(head); wrap.appendChild(body); return wrap;
+}
+
+function chip(key, label, count, kind) {
+  var b = text("button", "chip" + (kind ? " " + kind : "") + (filter === key ? " sel" : ""));
+  if (kind) b.appendChild(text("span", "cdot"));
+  b.appendChild(text("span", null, count != null ? label + " " + count : label));
+  b.onclick = function () { filter = key; saveFilter(); renderList(lastData); };
+  return b;
+}
+
+function renderChips(chats) {
+  var active = chats.filter(function (c) { return c.state === "working" || c.state === "waiting"; }).length;
+  var needs = chats.filter(function (c) { return c.state === "waiting"; }).length;
+  var box = el("chips");
+  box.innerHTML = "";
+  box.appendChild(chip("all", "All", null, null));
+  box.appendChild(chip("active", "Active", active, "active"));
+  box.appendChild(chip("needs", "Needs you", needs, "needs"));
+}
+
+function renderFolders(data) {
+  var list = el("list");
+  var chats = data.chats || [];
+  var folders = data.folders || [];
+  var byFolder = {};
+  chats.forEach(function (c) { var k = c.folderId || NONE; (byFolder[k] = byFolder[k] || []).push(c); });
+  var frag = document.createDocumentFragment();
+  folders.forEach(function (f) { if (byFolder[f.id] && byFolder[f.id].length) frag.appendChild(section(f.id, f.name, byFolder[f.id])); });
+  if (byFolder[NONE] && byFolder[NONE].length) frag.appendChild(section(NONE, "No folder", byFolder[NONE]));
+  list.innerHTML = "";
+  list.appendChild(frag);
+  el("sub").className = "sub";
+  var left = timeLeft();
+  el("sub").textContent = chats.length + " " + (chats.length === 1 ? "chat" : "chats") + " \u00B7 " +
+    (left || (folders.length + " " + (folders.length === 1 ? "folder" : "folders")));
+}
+
+function renderFlat(data, pred, emptyMsg, label) {
+  var list = el("list");
+  var rank = { waiting: 0, working: 1, idle: 2 };
+  var sel = (data.chats || []).filter(pred).sort(function (a, b) { return (rank[a.state] || 9) - (rank[b.state] || 9); });
+  list.innerHTML = "";
+  if (!sel.length) list.appendChild(text("div", "empty", emptyMsg));
+  else sel.forEach(function (c) { list.appendChild(makeCard(c)); });
+  el("sub").className = "sub";
+  el("sub").textContent = sel.length + " " + (sel.length === 1 ? "chat" : "chats") + " " + label;
+}
+
+function renderList(data) {
+  renderChips(data.chats || []);
+  if (!(data.chats || []).length) {
+    el("list").innerHTML = "";
+    el("list").appendChild(text("div", "empty", "No chats for this project yet."));
+    el("sub").textContent = "this project";
+    return;
+  }
+  if (filter === "active") renderFlat(data, function (c) { return c.state === "working" || c.state === "waiting"; }, "Nothing is working or waiting right now.", "working or waiting");
+  else if (filter === "needs") renderFlat(data, function (c) { return c.state === "waiting"; }, "Nothing needs you right now.", "need you");
+  else renderFolders(data);
+}
+
+function pollList() {
+  api("/api/chats?project=" + encodeURIComponent(projectKey || "")).then(function (d) {
+    setConn(true);
+    lastData = d;
+    if (d.state) applyState(d.state, true);
+    if (openId === null) renderList(d);
+  }).catch(function () { setConn(false); });
+}
+
+// ---- detail ----
+
+function pendingFor(id) { return pending.filter(function (p) { return p.chatId && p.chatId === id; }); }
+
+function detailStatus(d) {
+  if (pendingFor(d.id).length) return { cls: "waiting", text: "Needs you · approve a command" };
+  if (d.state === "working") return { cls: "working", text: "Working" + (d.activity ? " · " + d.activity : "") };
+  if (d.state === "waiting") return { cls: "waiting", text: "Needs you · " + (d.waiting || "approve a command") };
+  return { cls: "", text: "Idle · last active " + d.ago };
+}
+
+function renderDetail(d) {
+  el("heading").textContent = d.title;
+  var st = detailStatus(d);
+  el("sub").className = "sub " + st.cls;
+  el("sub").textContent = st.text;
+
+  var items = d.timeline || [];
+  var last = items.length ? items[items.length - 1] : null;
+  var sig = d.id + "|" + items.length + "|" + (last ? last.who + last.text.length : "");
+  var firstForChat = renderDetail.curId !== d.id;
+  if (!firstForChat && sig === renderDetail.sig) return;
+
+  var atBottom = (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - 140);
+  var prevY = window.scrollY;
+  var tl = el("timeline");
+  tl.innerHTML = "";
+  items.forEach(function (it) {
+    var m = text("div", "msg " + it.who);
+    if (it.who === "you" || it.who === "kiro") {
+      var meta = text("div", "meta");
+      meta.appendChild(text("span", null, it.who === "you" ? "You" : "Kiro"));
+      meta.appendChild(text("span", null, it.ago || ""));
+      m.appendChild(meta);
+      m.appendChild(messageBody(it));
+    } else {
+      m.appendChild(text("div", null, it.text));
+    }
+    tl.appendChild(m);
+  });
+  renderDetail.curId = d.id;
+  renderDetail.sig = sig;
+  if (firstForChat || atBottom) window.scrollTo(0, document.body.scrollHeight);
+  else window.scrollTo(0, prevY);
+}
+
+function pollDetail() {
+  if (openId === null) return;
+  api("/api/chat?id=" + encodeURIComponent(openId)).then(function (d) { setConn(true); renderDetail(d); }).catch(function () { setConn(false); });
+}
+
+function openDetail(id) {
+  openId = id;
+  expandedIds = new Set();
+  renderDetail.curId = null;
+  el("chips").hidden = true;
+  el("list").hidden = true;
+  el("detail").hidden = false;
+  el("menu").hidden = true;
+  el("back").hidden = false;
+  window.scrollTo(0, 0);
+  renderSheet();
+  restart(pollDetail, DETAIL_POLL);
+}
+
+function closeDetail() {
+  openId = null;
+  tucked = false;
+  el("detail").hidden = true;
+  el("list").hidden = false;
+  el("chips").hidden = false;
+  el("back").hidden = true;
+  el("menu").hidden = false;
+  setHeading();
+  renderSheet();
+  restart(pollList, LIST_POLL);
+}
+
+function restart(fn, every) { if (timer) clearInterval(timer); fn(); timer = setInterval(fn, every); }
+
+// ---- projects drawer (switcher) ----
+
+function pollProjects() {
+  api("/api/projects").then(function (d) {
+    projects = d.projects || [];
+    var cur = null, i;
+    for (i = 0; i < projects.length; i++) { if (projects[i].key === projectKey) { cur = projects[i]; break; } }
+    if (!cur) {
+      for (i = 0; i < projects.length; i++) { if (projects[i].approvable) { cur = projects[i]; break; } }
+      if (!cur && projects.length) cur = projects[0];
+      projectKey = cur ? cur.key : null;
+      saveProjectKey();
+      if (openId === null) restart(pollList, LIST_POLL);
+    }
+    projectName = cur ? cur.name : "";
+    if (openId === null) setHeading();
+    renderDrawer();
+    renderFooter();
+  }).catch(function () {});
+}
+
+function renderDrawer() {
+  var box = el("projects");
+  box.innerHTML = "";
+  projects.forEach(function (p) {
+    var row = text("button", "proj" + (p.key === projectKey ? " sel" : ""));
+    row.appendChild(text("span", "proj-dot" + (p.needs ? " needs" : (p.working ? " working" : ""))));
+    var mid = text("div", "proj-mid");
+    mid.appendChild(text("div", "proj-name", p.name));
+    var sub = p.chats + " " + (p.chats === 1 ? "chat" : "chats");
+    if (p.approvable && p.left) sub += " \u00B7 " + p.left;
+    if (p.needs) sub += " \u00B7 " + p.needs + " needs you";
+    else if (p.arming) sub += " \u00B7 starts at its next command";
+    else if (p.working) sub += " \u00B7 " + p.working + " active";
+    mid.appendChild(text("div", "proj-sub", sub));
+    row.appendChild(mid);
+    // enabled project: whether its approvals are on right now; the rest are view only
+    var on = p.approvable && isOn(p.key);
+    row.appendChild(text("span", "proj-tag" + (on ? " appr" : ""), p.approvable ? (on ? "On" : "Off") : "View only"));
+    row.onclick = function () { selectProject(p.key, p.name); };
+    box.appendChild(row);
+  });
+}
+
+function selectProject(key, name) {
+  closeDrawer();
+  projectKey = key;
+  projectName = name;
+  saveProjectKey();
+  renderDrawer();
+  setHeading();
+  renderFooter();
+  if (openId !== null) closeDetail();
+  else restart(pollList, LIST_POLL);
+}
+
+function openDrawer() { el("drawer").className = "drawer open"; el("drawer-scrim").className = "drawer-scrim open"; }
+function closeDrawer() { el("drawer").className = "drawer"; el("drawer-scrim").className = "drawer-scrim"; }
+
+// ---- approvals footer + per-chat sheet ----
+
+// The footer switch belongs to the project on screen. Only an enabled project
+// (the main workspace always; others while enabled on the Mac) can use it; on a view-only
+// project it is greyed out and can't be tapped.
+function currentProject() {
+  for (var i = 0; i < projects.length; i++) { if (projects[i].key === projectKey) return projects[i]; }
+  return null;
+}
+function currentApprovable() {
+  var cur = currentProject();
+  if (cur) return !!cur.approvable;
+  var p = lastData && lastData.project;
+  return !!(p && p.approvable && (!projectKey || p.key === projectKey));
+}
+function currentKey() {
+  if (projectKey) return projectKey;
+  var p = lastData && lastData.project;
+  return p ? p.key : null;
+}
+function isOn(key) { return !!key && onKeys.indexOf(key) >= 0; }
+// "7 days left" for a workspace enabled from the Mac; "" for the main workspace (no expiry)
+function timeLeft() {
+  var cur = currentProject();
+  return cur && cur.until && cur.left ? cur.left : "";
+}
+
+function renderFooter() {
+  var can = currentApprovable();
+  appr = can && isOn(currentKey());
+  var on = appr;
+  el("footer").className = (on ? "" : "off") + (can ? "" : " view-only");
+  el("appr-dot").className = "appr-dot" + (on ? " on" : "");
+  el("appr-label").textContent = can ? "Approvals" : "View only";
+  var sw = el("appr-switch");
+  sw.className = "switch" + (on ? " on" : "");
+  sw.disabled = !can;
+  sw.setAttribute("aria-checked", on ? "true" : "false");
+  sw.title = can ? "Approvals on/off" : "This project is view only";
+}
+
+function renderSheet() {
+  var mine = openId ? pendingFor(openId) : [];
+  var open = mine.length > 0 && !tucked;
+  el("scrim").className = "scrim" + (open ? " open" : "");
+  el("sheet").className = "sheet" + (open ? " open" : "");
+  var showTucked = !!openId && mine.length > 0 && tucked;
+  el("tucked").hidden = !showTucked;
+  if (showTucked) el("tucked").textContent = mine.length + " waiting · Review";
+  if (open) {
+    var p = mine[0];
+    shownId = p.id;
+    el("sheet-cmd").textContent = p.command;
+    el("sheet-ctx").textContent = (mine.length > 1 ? (mine.length - 1) + " more after this · " : "") + "started " + p.ago;
+    el("allow").disabled = el("reject").disabled = false;
+  } else if (!mine.length) {
+    shownId = null;
+  }
+}
+
+function applyState(st, fromList) {
+  var was = onKeys.slice().sort().join(",");
+  onKeys = (st && st.on) || [];
+  pending = (st && st.pending) || [];
+  renderFooter();
+  renderSheet();
+  if (onKeys.slice().sort().join(",") !== was) renderDrawer();  // keep the drawer's On/Off tags current
+  var key = pending.map(function (p) { return p.chatId; }).sort().join(",");
+  if (key !== lastPendingKey) {
+    lastPendingKey = key;
+    if (openId === null && !fromList) pollList();  // refresh the amber "Needs you" promptly
+  }
+}
+
+function pollState() { api("/api/state").then(function (st) { setConn(true); applyState(st, false); }).catch(function () { setConn(false); }); }
+
+function decidePending(decision) {
+  if (!shownId) return;
+  var id = shownId;
+  el("allow").disabled = el("reject").disabled = true;
+  post("/api/decide", { id: id, decision: decision }).then(function () {
+    pending = pending.filter(function (p) { return p.id !== id; });
+    renderSheet();
+    pollState();
+  }).catch(function () { el("allow").disabled = el("reject").disabled = false; });
+}
+
+// ---- wiring ----
+
+el("back").onclick = closeDetail;
+el("menu").onclick = openDrawer;
+el("drawer-scrim").onclick = closeDrawer;
+el("appr-switch").onclick = function () {
+  if (!currentApprovable()) return;  // view-only project: the switch does nothing
+  var key = currentKey();
+  if (!key) return;
+  post("/api/approvals", { project: key, on: !isOn(key) }).then(function (r) {
+    onKeys = onKeys.filter(function (k) { return k !== key; });
+    if (r.on) onKeys.push(key);
+    renderFooter(); renderDrawer(); pollState();
+  }).catch(function () { pollState(); });
+};
+el("disconnect").onclick = function () {
+  post("/api/disconnect", {}).then(function () { onKeys = []; renderFooter(); renderDrawer(); pollState(); })
+    .catch(function () { pollState(); });
+};
+el("allow").onclick = function () { decidePending("allow"); };
+el("reject").onclick = function () { decidePending("deny"); };
+el("scrim").onclick = function () { if (openId && pendingFor(openId).length) { tucked = true; renderSheet(); } };
+el("tucked").onclick = function () { tucked = false; renderSheet(); };
+el("move-scrim").onclick = closeMove;
+
+(function () {
+  var sy = null;
+  var sh = el("move-sheet");
+  sh.addEventListener("touchstart", function (e) { sy = e.touches[0].clientY; }, { passive: true });
+  sh.addEventListener("touchmove", function (e) { if (sy != null && e.touches[0].clientY - sy > 60) { sy = null; closeMove(); } }, { passive: true });
+  sh.addEventListener("touchend", function () { sy = null; }, { passive: true });
+})();
+
+(function () {
+  var sy = null;
+  var sh = el("sheet");
+  sh.addEventListener("touchstart", function (e) { sy = e.touches[0].clientY; }, { passive: true });
+  sh.addEventListener("touchmove", function (e) { if (sy != null && e.touches[0].clientY - sy > 60) { sy = null; if (openId && pendingFor(openId).length) { tucked = true; renderSheet(); } } }, { passive: true });
+  sh.addEventListener("touchend", function () { sy = null; }, { passive: true });
+})();
+
+(function () {
+  var sx = null, sy = null;
+  document.addEventListener("touchstart", function (e) {
+    if (openId !== null) return;
+    if (el("drawer").className.indexOf("open") >= 0) return;
+    var t = e.touches[0];
+    if (t.clientX <= 24) { sx = t.clientX; sy = t.clientY; }
+  }, { passive: true });
+  document.addEventListener("touchmove", function (e) {
+    if (sx == null) return;
+    var t = e.touches[0];
+    if (t.clientX - sx > 50 && Math.abs(t.clientY - sy) < 45) { sx = null; openDrawer(); }
+  }, { passive: true });
+  document.addEventListener("touchend", function () { sx = null; }, { passive: true });
+  var dx = null, dr = el("drawer");
+  dr.addEventListener("touchstart", function (e) { dx = e.touches[0].clientX; }, { passive: true });
+  dr.addEventListener("touchmove", function (e) { if (dx != null && dx - e.touches[0].clientX > 50) { dx = null; closeDrawer(); } }, { passive: true });
+  dr.addEventListener("touchend", function () { dx = null; }, { passive: true });
+})();
+
+document.addEventListener("visibilitychange", function () { if (!document.hidden) { (openId === null ? pollList : pollDetail)(); pollState(); pollProjects(); } });
+
+pollProjects();
+setInterval(pollProjects, 6000);
+restart(pollList, LIST_POLL);
+setInterval(pollState, STATE_POLL);
+pollState();

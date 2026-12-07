@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0B0E13" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Kiro" />
+<title>Kiro Phone</title>
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icon-192.png" />
+<link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+<header id="top">
+  <button id="menu" class="icon-btn" aria-label="Projects">&#9776;</button>
+  <button id="back" class="back" hidden>&larr;</button>
+  <div class="head-text">
+    <h1 id="heading">Chats</h1>
+    <div id="sub" class="sub">this project</div>
+  </div>
+  <span id="conn" class="conn" title="connection"></span>
+</header>
+
+<nav id="chips" class="chips"></nav>
+
+<main id="list" class="view"></main>
+<main id="detail" class="view" hidden>
+  <div id="timeline" class="timeline"></div>
+</main>
+
+<!-- projects drawer (the switcher) -->
+<div id="drawer-scrim" class="drawer-scrim"></div>
+<nav id="drawer" class="drawer" aria-label="Projects">
+  <div class="drawer-head">Projects</div>
+  <div id="projects" class="projects"></div>
+  <div class="drawer-note">Enable a workspace on the Mac:<span class="mono">approvals enable &lt;name&gt;</span></div>
+</nav>
+
+<!-- command approval, per chat; slides up over that chat -->
+<div id="scrim" class="scrim"></div>
+<section id="sheet" class="sheet" aria-label="Command approval">
+  <div class="grabber"></div>
+  <div class="sheet-title">Wants to run a command</div>
+  <div id="sheet-cmd" class="cmd mono"></div>
+  <div id="sheet-ctx" class="sheet-ctx"></div>
+  <div class="sheet-actions">
+    <button id="allow" class="btn-allow">Allow</button>
+    <button id="reject" class="btn-reject">Reject</button>
+  </div>
+  <div class="sheet-hint">Swipe down to read the chat — it keeps waiting</div>
+</section>
+<button id="tucked" class="tucked" hidden></button>
+
+<!-- move a chat to a folder (list view; long-press a chat) -->
+<div id="move-scrim" class="move-scrim"></div>
+<section id="move-sheet" class="move-sheet" aria-label="Move to folder">
+  <div class="grabber"></div>
+  <div class="move-title">Move to folder</div>
+  <div id="move-sub" class="move-sub"></div>
+  <div id="move-list"></div>
+</section>
+<div id="toast" class="toast" hidden>
+  <span id="toast-msg" class="toast-msg"></span>
+  <button id="toast-undo" class="toast-undo">Undo</button>
+</div>
+
+<!-- always-on footer: approvals toggle + disconnect -->
+<footer id="footer" class="off">
+  <span id="appr-dot" class="appr-dot"></span>
+  <span id="appr-label" class="appr-label">Approvals</span>
+  <button id="appr-switch" class="switch" role="switch" aria-checked="false" title="Approvals on/off"><span class="knob"></span></button>
+  <button id="disconnect" class="disconnect">Disconnect</button>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

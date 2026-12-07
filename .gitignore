@@ -1,0 +1,30 @@
+# Kept on this Mac, never committed.
+
+# Keys and state the server writes
+/token
+/mac-key
+/access-key
+/enabled.json
+/approvals.on
+/server.log
+/local.json
+# ngrok's real config holds your authtoken (ngrok.yml.template is the safe copy)
+/ngrok.yml
+
+# Notes about this Mac (the clean timeline is docs/TIMELINE.md)
+/HANDOVER.md
+/TIMELINE.md
+
+# Downloaded programs and local copies
+/cloudflared
+/ngrok
+/backup/
+
+# Python and macOS clutter
+__pycache__/
+*.pyc
+.DS_Store
+# ngrok/launchd runtime logs
+/remote/ngrok.log
+/remote/launchd.out.log
+/remote/launchd.err.log

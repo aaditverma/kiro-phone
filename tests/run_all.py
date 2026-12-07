@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Runs every Kiro Phone test and prints one line each, then a total.
+
+  python3 tests/run_all.py
+
+Each test starts its own throwaway server on its own port, with temp copies of
+the rules files. None of them touches the real rules files, your keys or the
+server on 8787. Some read the real chat records: those use the main workspace
+from local.json, or else the workspace with the most chats, and skip when this
+Mac has no Kiro chats. The app tested is the folder this tests/ folder sits in
+(set KP_APP to test another copy).
+"""
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TESTS = [
+    ("test_engine.py", "switch on/off, allow/deny, laptop fallback"),
+    ("verify_ui.py", "page markup; a command tied to a real chat in the main workspace"),
+    ("verify_multi.py", "every project listed; only the main workspace enabled by default"),
+    ("test_workspaces.py", "weekly enable, per-workspace switch, lapse, crash, keep-awake, both gate fixes"),
+    ("test_move.py", "move a chat between folders; cross-project refused; broken/missing layout"),
+    ("footer_check.js", "phone screens: footer switch and side-menu tags"),
+    ("md_render_check.js", "message formatting renders without errors"),
+    ("move_check.js", "phone move sheet: long-press, folder list, Undo, toast"),
+]
+
+
+def main():
+    failed = 0
+    for name, what in TESTS:
+        path = os.path.join(HERE, name)
+        cmd = ["node", path] if name.endswith(".js") else [sys.executable, path]
+        t0 = time.time()
+        try:
+            r = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True, timeout=600)
+            rc, out = r.returncode, (r.stdout + r.stderr)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rc, out = 1, f"could not run: {e}"
+        ok = rc == 0
+        failed += 0 if ok else 1
+        print(f"{'PASS' if ok else 'FAIL'}  {name:<20} {time.time() - t0:5.1f}s  {what}")
+        if not ok:
+            lines = out.strip().splitlines()
+            bad = [l for l in lines if l.startswith("FAIL")]
+            for l in (bad or lines[-3:])[:25]:
+                print("        " + l)
+    print("\n" + ("ALL TESTS PASSED" if not failed else f"{failed} TEST FILE(S) FAILED"))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

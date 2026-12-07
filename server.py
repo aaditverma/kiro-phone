@@ -1,0 +1,1394 @@
+#!/usr/bin/env python3
+"""Kiro Phone - view this Mac's Kiro chats from a phone, and approve or reject
+the shell commands they want to run.
+
+Run:  python3 -u ~/kiro-phone/server.py   (README.md has the detached start)
+Open on a phone (same network):  http://<mac-ip>:<port>/?token=<token>  (printed on start)
+
+Viewing is read-only. Approvals are per workspace and start OFF. The main
+workspace, if local.json names one, can be switched on from the phone at any
+time; any other workspace only while it is enabled from the Mac
+(`~/kiro-phone/approvals enable <name>`, 7 days by default).
+Switching a workspace off, Disconnect, stopping this server or a crash restores
+its real rules. While a workspace is off, Kiro behaves exactly as usual there.
+
+Privacy follows the other-chats rules: your messages, the assistant's replies
+(shortened), and activity as plain labels; never raw command output; long
+token-like strings masked.
+"""
+import atexit
+import hashlib
+import html
+import hmac
+import http.server
+import json
+import math
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import zlib
+from datetime import datetime, timezone
+from urllib.parse import urlparse, parse_qs
+
+HOME = os.path.expanduser("~")
+ROOT = os.environ.get("KIRO_PHONE_ROOT") or os.path.join(HOME, "kiro-phone")
+WEB = os.path.join(ROOT, "web")
+SESSIONS = os.environ.get("KIRO_PHONE_SESSIONS") or os.path.join(HOME, ".kiro", "sessions")
+TOKEN_FILE = os.path.join(ROOT, "token")
+LAYOUT = os.environ.get("KIRO_PHONE_LAYOUT") or os.path.join(
+    HOME, "Library", "Application Support", "Kiro", "User",
+    "globalStorage", "local.kiro-session-folders", "layout.json")
+PORT = int(os.environ.get("KIRO_PHONE_PORT", "8787"))
+
+# --- remote-approval engine config (paths overridable for testing) ---
+# A test that points KIRO_PHONE_PERM at a temp file gets every other writable path
+# (and local.json) next to it by default, so a test server can never touch the real files.
+_PERM_ENV = os.environ.get("KIRO_PHONE_PERM") or ""
+_TEST_DIR = os.path.dirname(_PERM_ENV) if _PERM_ENV else ""
+FLAG_FILE = os.environ.get("KIRO_PHONE_FLAG") or os.path.join(_TEST_DIR or ROOT, "approvals.on")
+WSROOTS = os.environ.get("KIRO_PHONE_WSROOTS") or (
+    os.path.join(_TEST_DIR, "workspace-roots") if _TEST_DIR else os.path.join(HOME, ".kiro", "workspace-roots"))
+ENABLED_FILE = os.environ.get("KIRO_PHONE_ENABLED") or os.path.join(_TEST_DIR or ROOT, "enabled.json")
+MACKEY_FILE = os.environ.get("KIRO_PHONE_MACKEY") or os.path.join(_TEST_DIR or ROOT, "mac-key")
+# Settings kept on this Mac only (git ignores the file): {"main_workspace": "~/path"}
+# names one workspace that is always enabled. It never lapses, gets allow-everything
+# as soon as it is switched on, comes first in the side menu, and is the screen the
+# phone opens on. No file, or one that can't be read, means no main workspace.
+LOCAL_FILE = os.environ.get("KIRO_PHONE_LOCAL") or os.path.join(_TEST_DIR or ROOT, "local.json")
+
+
+def _main_workspace():
+    try:
+        with open(LOCAL_FILE, encoding="utf-8") as f:
+            p = json.load(f).get("main_workspace")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    if not isinstance(p, str) or not p.strip():
+        return ""
+    return os.path.expanduser(p).rstrip("/") or "/"
+
+
+MAIN_PATH = _main_workspace()   # the main workspace's exact path, or ""
+MAIN_KEY = os.path.realpath(MAIN_PATH).lower() if MAIN_PATH else ""
+# The main workspace's Kiro rules file (a test points KIRO_PHONE_PERM at a temp file).
+PERMISSIONS_FILE = _PERM_ENV or (os.path.join(
+    WSROOTS, hashlib.sha256(MAIN_PATH.encode("utf-8")).hexdigest()[:16], "permissions.yaml") if MAIN_PATH else "")
+CAFFEINATE = os.environ.get("KIRO_PHONE_CAFFEINATE", "/usr/bin/caffeinate")   # "" turns keep-awake off
+EXPIRY_CHECK = float(os.environ.get("KIRO_PHONE_EXPIRY_CHECK", "30"))   # seconds between lapse checks
+DEFAULT_DAYS = 7     # how long "approvals enable" lasts unless --days says otherwise
+MAX_DAYS = 30
+HOOK_DIR = os.path.join(HOME, ".kiro", "hooks")
+HOOK_FILE = os.path.join(HOOK_DIR, "kiro-phone-gate.json")
+NO_HOOK = os.environ.get("KIRO_PHONE_NO_HOOK") == "1"
+ALLOW_ALL_YAML = "rules:\n  - capability: all\n    effect: allow\n"
+HOOK_TIMEOUT = 110   # seconds the gate waits for a phone decision before falling back to a laptop prompt
+# The hook runs this on every tool call. The sh wrapper is a near-instant no-op
+# while Approvals is off (just a file-exists test), and only then execs the gate.
+HOOK_COMMAND = ('sh -c \'f="$HOME/kiro-phone/approvals.on"; '
+                '[ -f "$f" ] && exec python3 "$HOME/kiro-phone/gate.py" || exit 0\'')
+HOOK_JSON = {
+    "version": "v1",
+    "hooks": [{
+        "name": "Kiro Phone gate",
+        "trigger": "PreToolUse",
+        # Kiro gives a hook 60 s by default, then kills it and lets the tool call go
+        # ahead. A command waits for the phone up to HOOK_TIMEOUT (110 s) and the
+        # gate's own request up to 120 s, so Kiro has to wait longer than both.
+        "timeout": 130,
+        "action": {"type": "command", "command": HOOK_COMMAND},
+    }],
+}
+
+TOKENISH = re.compile(r"[A-Za-z0-9_\-]{24,}")
+UUIDISH = re.compile(r"^(sess_)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+TAIL_BYTES = 256 * 1024
+DETAIL_ITEMS = 250
+DETAIL_TEXT = 20000
+
+# ---------------------------------------------------------------------------
+# masking + time
+# ---------------------------------------------------------------------------
+
+def mask(text, limit=240):
+    """Hide long token-like strings; keep session ids/UUIDs; collapse whitespace."""
+    if not text:
+        return ""
+
+    def sub(m):
+        s = m.group(0)
+        if UUIDISH.match(s):
+            return s
+        if re.search(r"[0-9]", s) and re.search(r"[A-Za-z]", s):
+            return "<hidden>"
+        return s
+
+    text = " ".join(TOKENISH.sub(sub, str(text)).split())
+    return text if len(text) <= limit else text[:limit].rstrip() + "..."
+
+
+def mask_ml(text, limit=DETAIL_TEXT):
+    """Like mask, but keep newlines so message structure (lists, code, paragraphs)
+    survives for the phone to render as Markdown."""
+    if not text:
+        return ""
+
+    def sub(m):
+        s = m.group(0)
+        if UUIDISH.match(s):
+            return s
+        if re.search(r"[0-9]", s) and re.search(r"[A-Za-z]", s):
+            return "<hidden>"
+        return s
+
+    text = TOKENISH.sub(sub, str(text))
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "..."
+
+
+def parse_ts(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def ago(when):
+    if isinstance(when, (int, float)):
+        when = datetime.fromtimestamp(when, timezone.utc)
+    if not isinstance(when, datetime):
+        return ""
+    secs = int((datetime.now(timezone.utc) - when).total_seconds())
+    if secs < 5:
+        return "just now"
+    if secs < 60:
+        return f"{secs}s ago"
+    if secs < 3600:
+        return f"{secs // 60}m ago"
+    if secs < 86400:
+        return f"{secs // 3600}h ago"
+    return f"{secs // 86400}d ago"
+
+
+# ---------------------------------------------------------------------------
+# reading Kiro's session files (read only)
+# ---------------------------------------------------------------------------
+
+def tail_lines(path, max_bytes=TAIL_BYTES):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+                fh.readline()
+            data = fh.read()
+    except OSError:
+        return []
+    return data.decode("utf-8", "replace").splitlines()
+
+
+def all_lines(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().splitlines()
+    except OSError:
+        return []
+
+
+def is_main(key):
+    """Whether key is the main workspace (the one local.json names)."""
+    return bool(MAIN_KEY) and key == MAIN_KEY
+
+
+def _read_session(folder):
+    sj = os.path.join(folder, "session.json")
+    try:
+        data = json.loads(open(sj, encoding="utf-8").read())
+    except (OSError, ValueError):
+        return None
+    wp = data.get("workspacePaths") or data.get("rootPaths") or []
+    path = wp[0] if isinstance(wp, list) and wp and isinstance(wp[0], str) else ""
+    mj = os.path.join(folder, "messages.jsonl")
+    mtime = 0.0
+    for f in (sj, mj):
+        try:
+            mtime = max(mtime, os.path.getmtime(f))
+        except OSError:
+            pass
+    return {
+        "id": data.get("id") or os.path.basename(folder),
+        "title": data.get("title") or "Untitled chat",
+        "description": data.get("description") or "",
+        "status": data.get("status") or "idle",
+        "dir": folder,
+        "messages": mj,
+        "mtime": mtime,
+        "projPath": path,
+        "projKey": os.path.realpath(path).lower() if path else "(none)",
+    }
+
+
+def all_chats():
+    out = []
+    try:
+        hashes = os.listdir(SESSIONS)
+    except OSError:
+        return out
+    for h in hashes:
+        base = os.path.join(SESSIONS, h)
+        if not os.path.isdir(base):
+            continue
+        for name in os.listdir(base):
+            if not name.startswith("sess_"):
+                continue
+            c = _read_session(os.path.join(base, name))
+            if c:
+                out.append(c)
+    out.sort(key=lambda c: c["mtime"], reverse=True)
+    return out
+
+
+def project_chats(key=None):
+    key = key or MAIN_KEY
+    return [c for c in all_chats() if c["projKey"] == key]
+
+
+def project_name(path):
+    return os.path.basename((path or "").rstrip("/ ")) or path or "Project"
+
+
+def projects_list():
+    chats = all_chats()
+    _, snap = pending_snapshot()
+    needs = {}
+    for _k, v in snap:
+        c = find_chat(v["session_id"], chats)
+        if c:
+            needs[c["projKey"]] = needs.get(c["projKey"], 0) + 1
+    on = active_keys()
+    with STATE.lock:
+        arming = set(STATE.arming)
+    groups = {}
+    for c in chats:
+        k = c["projKey"] or "(none)"
+        g = groups.get(k)
+        if not g:
+            g = groups[k] = {"path": c["projPath"], "chats": 0, "working": 0, "sort": 0.0}
+        g["chats"] += 1
+        if c.get("status") == "in_progress":
+            g["working"] += 1
+        g["sort"] = max(g["sort"], c["mtime"])
+    out = []
+    for k, g in groups.items():
+        enabled = enabled_path(k) is not None
+        with STATE.lock:
+            e = STATE.enabled.get(k)
+        out.append({
+            "key": k,
+            "name": project_name(g["path"]) if g["path"] else "No workspace",
+            "chats": g["chats"],
+            "working": g["working"],
+            "needs": needs.get(k, 0),
+            "approvable": enabled,            # the main workspace, or enabled from the Mac and not lapsed
+            "on": k in on,
+            "arming": k in arming,
+            "left": left_label(k) if enabled else None,
+            "until": (e["until"] if (e and enabled and not is_main(k)) else None),
+            "sort": g["sort"],
+        })
+    out.sort(key=lambda p: (0 if is_main(p["key"]) else (1 if p["approvable"] else 2), -p["sort"]))
+    return out
+
+
+def summarise(lines):
+    pending = {}
+    last_say = None
+    last_user = None
+    current_activity = None
+    last_ts = None
+    in_turn = False
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        p = row.get("payload") or {}
+        t = p.get("type")
+        ts = row.get("timestamp")
+        if ts:
+            last_ts = ts
+        if t == "turn_start":
+            in_turn = True
+        elif t == "turn_end":
+            in_turn = False
+            pending.clear()
+            current_activity = None
+        elif t == "user":
+            last_user = mask(p.get("content"), 160)
+        elif t == "assistant" and p.get("operationType") == "Say":
+            last_say = mask(p.get("content"), 160)
+        elif t == "pending_interaction" and p.get("interactionType") in ("tool_approval", "user_input"):
+            pending[p.get("toolCallId")] = approval_label(p)
+        elif t == "interaction_resolved":
+            pending.pop(p.get("toolCallId"), None)
+        elif t == "tool_call":
+            current_activity = activity_label(p)
+    label = next(iter(pending.values()), None) if pending else None
+    if label:
+        state = "waiting"
+    elif in_turn:
+        state = "working"
+    else:
+        state = "idle"
+    preview = last_say or last_user or ""
+    return label, state, preview, current_activity, last_ts
+
+
+SAFE_TOOL_LABELS = {
+    "Write File", "Create File", "Edit File", "Read File", "Delete File",
+    "List Directory", "Fetch URL", "Replace in File", "Append to File",
+}
+
+
+def approval_label(payload):
+    q = payload.get("question") or ""
+    if payload.get("interactionType") == "user_input":
+        return "a question for you"
+    if q in SAFE_TOOL_LABELS:
+        return q
+    return mask(q, 120) if q else "a command"
+
+
+def activity_label(payload):
+    kind = payload.get("kind")
+    args = payload.get("args") or {}
+    name = payload.get("toolName") or ""
+    if kind == "edit" and args.get("path"):
+        return "editing " + rel(args["path"])
+    if kind == "delete" and args.get("targetFile"):
+        return "deleting " + rel(args["targetFile"])
+    if kind == "read":
+        return "reading " + rel(args.get("path", "")) if args.get("path") else "reading a file"
+    if kind == "search":
+        return "searching the code"
+    if kind == "fetch":
+        return "fetching a web page"
+    if kind == "execute":
+        desc = args.get("description")
+        return mask(desc, 80) if desc else "running a command"
+    return mask(name, 40) or "working"
+
+
+def rel(path):
+    if not path:
+        return ""
+    if MAIN_PATH and path.startswith(MAIN_PATH):
+        return path[len(MAIN_PATH):].lstrip("/") or "."
+    return os.path.basename(path)
+
+
+def project_key():
+    return MAIN_KEY
+
+
+def load_folders(key=None):
+    key = key or MAIN_KEY
+    try:
+        d = json.load(open(LAYOUT, encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], {}
+    folders = [{"id": f.get("id"), "name": f.get("name") or "Folder"}
+               for f in d.get("folders", []) if f.get("id") and f.get("project") == key]
+    ids = {f["id"] for f in folders}
+    assigns = {k: v for k, v in (d.get("assignments") or {}).items() if v in ids}
+    return folders, assigns
+
+
+LAYOUT_LOCK = threading.Lock()
+
+
+def _read_layout_strict():
+    """The Session Folders layout, or an empty one when the file is absent.
+    Raises ValueError if the file exists but can't be parsed, so a broken file is
+    never overwritten - the same rule the extension uses."""
+    try:
+        with open(LAYOUT, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {"folders": [], "assignments": {}}
+    except (OSError, ValueError):
+        raise ValueError("the folder layout file couldn't be read")
+    if not isinstance(data, dict):
+        raise ValueError("the folder layout file couldn't be read")
+    if not isinstance(data.get("folders"), list):
+        data["folders"] = []
+    if not isinstance(data.get("assignments"), dict):
+        data["assignments"] = {}
+    return data
+
+
+def _write_layout(data):
+    """Swap the whole layout file in at once (indent 2 + trailing newline, the
+    shape the extension writes), keeping its permission bits."""
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    mode = None
+    try:
+        mode = os.stat(LAYOUT).st_mode & 0o777
+    except OSError:
+        pass
+    d = os.path.dirname(LAYOUT) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, LAYOUT)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def move_chat(chat_id, folder_id):
+    """Put one chat into a folder, or take it out when folder_id is falsy, by
+    changing only its entry in the Session Folders layout. A folder only accepts
+    chats of its own project - the rule the extension enforces. Returns
+    {ok, chatId, folderId, folderName}, or raises ValueError with a message.
+    Writing to the layout is the only thing the phone does that isn't read-only;
+    it never touches the chat itself or Kiro's own files."""
+    chat = next((c for c in all_chats() if c["id"] == chat_id), None)
+    if chat is None:
+        raise ValueError("That chat isn't on this Mac.")
+    with LAYOUT_LOCK:
+        state = _read_layout_strict()
+        assignments = state["assignments"]
+        if folder_id:
+            folder = next((f for f in state["folders"]
+                           if isinstance(f, dict) and f.get("id") == folder_id), None)
+            if folder is None:
+                raise ValueError("That folder no longer exists. Refresh and try again.")
+            if folder.get("project") != chat["projKey"]:
+                raise ValueError("That folder belongs to a different project.")
+            assignments[chat_id] = folder_id
+            name = folder.get("name") or "Folder"
+        else:
+            assignments.pop(chat_id, None)
+            name = None
+        _write_layout(state)
+    return {"ok": True, "chatId": chat_id, "folderId": folder_id or None, "folderName": name}
+
+
+def chat_list(assigns=None, key=None):
+    key = key or MAIN_KEY
+    assigns = assigns or {}
+    chats = project_chats(key)
+    need = {}
+    _, snap = pending_snapshot()
+    for _k, v in snap:
+        c = find_chat(v["session_id"], chats)
+        if c:
+            need[c["id"]] = need.get(c["id"], 0) + 1
+    items = []
+    for c in chats:
+        label, state, preview, activity, last_ts = summarise(tail_lines(c["messages"]))
+        n = need.get(c["id"], 0)
+        if n:  # a command from this chat is waiting on the phone -> needs you
+            state = "waiting"
+            label = (str(n) + " commands to approve") if n > 1 else "approve a command"
+        elif c.get("status") == "in_progress":
+            # Kiro's own mid-turn flag is the reliable "active" signal; the log tail
+            # can miss the turn's start in a very large messages.jsonl.
+            state = "working"
+        when = parse_ts(last_ts) or c["mtime"]
+        items.append({
+            "id": c["id"],
+            "title": c["title"],
+            "state": state,
+            "waiting": label,
+            "activity": activity,
+            "preview": preview,
+            "ago": ago(when),
+            "folderId": assigns.get(c["id"]),
+            "needs": n,
+            "sort": (parse_ts(last_ts).timestamp() if parse_ts(last_ts) else c["mtime"]),
+        })
+    items.sort(key=lambda i: i["sort"], reverse=True)
+    return items
+
+
+_detail_cache = {}
+
+
+def chat_detail(chat_id):
+    target = next((c for c in all_chats() if c["id"] == chat_id), None)
+    if target is None:
+        return None
+    try:
+        mtime = os.path.getmtime(target["messages"])
+    except OSError:
+        mtime = 0.0
+    cached = _detail_cache.get(chat_id)
+    if cached and cached[0] == mtime:
+        return cached[1]
+    lines = all_lines(target["messages"])
+    label, state, _, activity, last_ts = summarise(lines)
+    timeline = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        p = row.get("payload") or {}
+        t = p.get("type")
+        ts = row.get("timestamp")
+        item = None
+        if t == "user":
+            item = {"who": "you", "text": mask_ml(p.get("content"))}
+        elif t == "assistant" and p.get("operationType") == "Say":
+            item = {"who": "kiro", "text": mask_ml(p.get("content"))}
+        elif t == "tool_call":
+            item = {"who": "act", "text": activity_label(p)}
+        elif t == "pending_interaction" and p.get("interactionType") in ("tool_approval", "user_input"):
+            item = {"who": "act", "text": "asked to approve " + approval_label(p)}
+        if item:
+            item["id"] = row.get("id") or (str(len(timeline)) + t)
+            item["ago"] = ago(parse_ts(ts)) if ts else ""
+            timeline.append(item)
+    timeline = timeline[-DETAIL_ITEMS:]
+    detail = {
+        "id": target["id"],
+        "title": target["title"],
+        "description": mask(target["description"], 200),
+        "state": state,
+        "waiting": label,
+        "activity": activity,
+        "ago": ago(parse_ts(last_ts) or target["mtime"]),
+        "timeline": timeline,
+    }
+    _detail_cache[chat_id] = (mtime, detail)
+    return detail
+
+
+# ---------------------------------------------------------------------------
+# remote approval engine
+#
+# Per workspace, three states: viewing only (approvals off, laptop normal),
+# approvals on (that workspace's rules set to allow-everything + each of its
+# shell commands routed to the phone), and disconnected (everything off).
+# The main workspace (named in local.json) can always be switched on; any other
+# workspace only while it's enabled from the Mac (the `approvals` script), 7 days
+# by default. The rules files are flipped here, in the helper the user runs -
+# never by the Kiro agent, which is blocked from those files.
+# ---------------------------------------------------------------------------
+
+class _State:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.on = {}            # workspace key -> its rules file, switched to allow-everything
+        # Switched on from the phone but not yet allow-everything ("arming"): a
+        # workspace other than the main one gets allow-everything only once the gate has
+        # seen a command from one of its chats, because Kiro runs no hooks in an
+        # untrusted window and nothing would then stop its commands. key -> exact path.
+        self.arming = {}
+        self.enabled = {}       # key -> {"path", "name", "until"}: enabled from the Mac
+        self.pending = {}       # id -> {command, session_id, project, created, event, decision}
+        self.created_dirs = set()   # rules folders this server had to create (removed when off)
+        self.recent_off = {}    # key -> when its approvals were last switched off
+        self.caffeinate = None  # the keep-awake process while any approvals are on
+
+STATE = _State()
+# A command reaching the gate just after its workspace was switched off goes to a
+# laptop prompt, in case Kiro hasn't re-read the restored rules yet.
+RECENT_OFF_SECS = 15
+
+
+def _atomic_write(path, text):
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=d)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def allow_all_on(perm=None):
+    """Back up the real permissions file and replace it with pure allow-all
+    (a superset of the user's rules, so nothing is lost while on)."""
+    perm = perm or PERMISSIONS_FILE
+    if not perm:
+        return
+    bak = perm + ".kpbak"
+    if not os.path.exists(bak):
+        if os.path.exists(perm):
+            shutil.copy2(perm, bak)
+        else:
+            open(bak, "w").close()  # empty marker: no file existed before
+    _atomic_write(perm, ALLOW_ALL_YAML)
+
+
+def allow_all_off(perm=None):
+    """Restore the backed-up permissions file, reverting the laptop to normal."""
+    perm = perm or PERMISSIONS_FILE
+    if not perm:
+        return
+    bak = perm + ".kpbak"
+    if not os.path.exists(bak):
+        return
+    if os.path.getsize(bak) == 0:
+        for p in (perm, bak):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    else:
+        os.replace(bak, perm)
+
+
+# --- which workspaces may ask: the main one always; others while enabled from the Mac ---
+
+def rules_file(key, path):
+    """One workspace's Kiro permissions file. It sits in a folder named after the
+    first 16 hex characters of sha256(its exact path), which is how Kiro names
+    them. The main workspace's is PERMISSIONS_FILE: the same file, unless a test
+    points KIRO_PHONE_PERM at another."""
+    if is_main(key) and PERMISSIONS_FILE:
+        return PERMISSIONS_FILE
+    return os.path.join(WSROOTS, hashlib.sha256(path.encode("utf-8")).hexdigest()[:16], "permissions.yaml")
+
+
+def load_enabled():
+    try:
+        d = json.load(open(ENABLED_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for k, v in ((d or {}).get("workspaces") or {}).items():
+        if (isinstance(k, str) and not is_main(k) and isinstance(v, dict) and isinstance(v.get("path"), str)
+                and isinstance(v.get("until"), (int, float))):
+            out[k] = {"path": v["path"], "name": v.get("name") or project_name(v["path"]),
+                      "until": float(v["until"])}
+    return out
+
+
+def save_enabled():
+    with STATE.lock:
+        _atomic_write(ENABLED_FILE, json.dumps({"workspaces": STATE.enabled}, indent=2) + "\n")
+
+
+def enabled_path(key):
+    """The exact path of a workspace that may ask for approvals now, or None."""
+    if is_main(key):
+        return MAIN_PATH
+    with STATE.lock:
+        e = STATE.enabled.get(key)
+        return e["path"] if (e and e["until"] > time.time()) else None
+
+
+def left_label(key):
+    if is_main(key):
+        return "no expiry"
+    with STATE.lock:
+        e = STATE.enabled.get(key)
+    secs = (e["until"] - time.time()) if e else 0
+    if secs <= 0:
+        return None
+    if secs > 86400:
+        n = int(math.ceil(secs / 86400))
+        return f"{n} days left" if n != 1 else "1 day left"
+    if secs > 3600:
+        return f"{int(math.ceil(secs / 3600))} hours left"
+    return "under an hour left"
+
+
+def known_workspaces(chats=None):
+    """key -> exact path, for every workspace with Kiro chats, plus the main
+    workspace and anything enabled from the Mac."""
+    ws = {MAIN_KEY: MAIN_PATH} if MAIN_KEY else {}
+    for c in (chats if chats is not None else all_chats()):
+        if c["projPath"]:
+            ws.setdefault(c["projKey"], c["projPath"])
+    with STATE.lock:
+        for k, e in STATE.enabled.items():
+            ws.setdefault(k, e["path"])
+    return ws
+
+
+def active_keys():
+    """Workspaces whose approvals are on (allow-everything applied, or arming)."""
+    with STATE.lock:
+        return set(STATE.on) | set(STATE.arming)
+
+
+def workspace_for_dir(d, ws):
+    """The most specific known workspace holding folder d. A workspace can sit
+    inside another one (~/Desktop and ~/Desktop/site, say), so the longest match wins."""
+    if not d:
+        return None
+    k = os.path.realpath(d).lower()
+    best = None
+    for key in ws:
+        if key == "(none)":
+            continue
+        if (k == key or k.startswith(key.rstrip("/") + "/")) and (best is None or len(key) > len(best)):
+            best = key
+    return best
+
+
+def resolve_workspace(target, cwd):
+    """A name (as the drawer shows it), an absolute path, or nothing (= the
+    workspace holding cwd) -> (key, exact path). Raises ValueError with a message."""
+    ws = known_workspaces()
+    t = (target or "").strip()
+    if not t:
+        key = workspace_for_dir(cwd, ws)
+        if not key:
+            raise ValueError("This folder isn't inside a workspace with Kiro chats. "
+                             "Give the workspace's name or path.")
+        return key, ws[key]
+    if t.startswith("/") or t.startswith("~"):
+        t = os.path.expanduser(t)
+        key = os.path.realpath(t).lower()
+        if key in ws:
+            return key, ws[key]
+        if os.path.isdir(t):
+            return key, t.rstrip("/") or "/"
+        raise ValueError(f"No such folder: {t}")
+    matches = [k for k, p in ws.items() if project_name(p).lower() == t.lower()]
+    if len(matches) == 1:
+        return matches[0], ws[matches[0]]
+    if not matches:
+        names = sorted({project_name(p) for p in ws.values()}, key=str.lower)
+        raise ValueError(f'No workspace called "{t}". Workspaces with chats: ' + ", ".join(names))
+    raise ValueError(f'More than one workspace is called "{t}": ' + "; ".join(ws[k] for k in matches)
+                     + ". Give its path instead.")
+
+
+# --- switching approvals on and off, per workspace ---
+
+def _write_flag():
+    """approvals.on exists while any workspace's approvals are on; the hook's sh
+    wrapper only runs the gate while it does."""
+    act = active_keys()
+    if act:
+        try:
+            _atomic_write(FLAG_FILE, json.dumps({"since": int(time.time()), "on": sorted(act)}) + "\n")
+        except OSError:
+            pass
+    else:
+        try:
+            os.unlink(FLAG_FILE)
+        except OSError:
+            pass
+
+
+def _keep_awake():
+    """While any approvals are on, run macOS's caffeinate so the Mac doesn't fall
+    asleep on its own (closing the lid still sleeps it). -w ends it with this server."""
+    want = bool(active_keys()) and bool(CAFFEINATE)
+    proc = STATE.caffeinate
+    running = proc is not None and proc.poll() is None
+    if want and not running:
+        try:
+            STATE.caffeinate = subprocess.Popen([CAFFEINATE, "-i", "-w", str(os.getpid())],
+                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                stderr=subprocess.DEVNULL)
+        except OSError:
+            STATE.caffeinate = None
+    elif not want and running:
+        try:
+            proc.terminate()
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+        STATE.caffeinate = None
+
+
+def _apply_allow_all_locked(key, path):
+    perm = rules_file(key, path)
+    d = os.path.dirname(perm)
+    if not os.path.isdir(d):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        STATE.created_dirs.add(d)
+    allow_all_on(perm)
+    STATE.on[key] = perm
+    STATE.arming.pop(key, None)
+
+
+def _turn_off_locked(key):
+    perm = STATE.on.pop(key, None)
+    STATE.arming.pop(key, None)
+    STATE.recent_off[key] = time.time()
+    _write_flag()
+    if perm:
+        allow_all_off(perm)
+        d = os.path.dirname(perm)
+        if d in STATE.created_dirs:
+            try:
+                os.rmdir(d)          # only succeeds if empty: never removes anything Kiro put there
+            except OSError:
+                pass
+            STATE.created_dirs.discard(d)
+    for pid, p in list(STATE.pending.items()):   # hand its waiting commands back to the laptop
+        if p.get("project") == key:
+            p["decision"] = "ask"
+            p["event"].set()
+            STATE.pending.pop(pid, None)
+
+
+def set_project_approvals(key, on):
+    """Switch one workspace's approvals on or off; returns whether they're on after.
+    Only the main workspace or a workspace enabled from the Mac (and not lapsed)
+    can go on. The main workspace gets allow-everything at once; any other workspace
+    waits ("arming") until the gate sees the first command from one of its chats."""
+    with STATE.lock:
+        active = key in STATE.on or key in STATE.arming
+        if on and not active:
+            path = enabled_path(key)
+            if path is None:
+                return False
+            if is_main(key):
+                _apply_allow_all_locked(key, path)
+            else:
+                STATE.arming[key] = path
+            _write_flag()
+        elif not on and active:
+            _turn_off_locked(key)
+        _keep_awake()
+        return key in STATE.on or key in STATE.arming
+
+
+def all_off():
+    """Disconnect: every workspace's approvals off, every rules file restored."""
+    with STATE.lock:
+        for key in list(active_keys()):
+            _turn_off_locked(key)
+        _keep_awake()
+
+
+def enable_workspace(target, cwd, days=None):
+    """Mac only. Let a workspace ask for approvals for `days` days (default 7).
+    It switches nothing on: the phone does that, on the workspace's screen."""
+    key, path = resolve_workspace(target, cwd)
+    name = project_name(path)
+    if is_main(key):
+        return {"key": key, "name": name, "until": None,
+                "message": f"{name} is always enabled. Nothing to change."}
+    if key == "(none)":
+        raise ValueError("Chats with no workspace have no rules to switch.")
+    try:
+        days = DEFAULT_DAYS if days in (None, "") else float(days)
+    except (TypeError, ValueError):
+        raise ValueError("--days must be a number.")
+    if not (0 < days <= MAX_DAYS):
+        raise ValueError(f"--days must be more than 0 and at most {MAX_DAYS}.")
+    until = time.time() + days * 86400
+    with STATE.lock:
+        STATE.enabled[key] = {"path": path, "name": name, "until": until}
+        save_enabled()
+        now_on = key in STATE.on or key in STATE.arming
+    when = datetime.fromtimestamp(until).strftime("%a %d %b, %H:%M")
+    state = ("Its approvals are on." if now_on else
+             f"Its approvals are still off: switch them on from the phone, on {name}'s screen.")
+    return {"key": key, "name": name, "until": until, "message": f"{name} is enabled until {when}. {state}"}
+
+
+def disable_workspace(target, cwd):
+    """Mac only. End a workspace's enable early (switches its approvals off first)."""
+    key, path = resolve_workspace(target, cwd)
+    name = project_name(path)
+    if is_main(key):
+        raise ValueError(f"{name} is always enabled. Switch its approvals off from the phone instead.")
+    with STATE.lock:
+        was = STATE.enabled.pop(key, None)
+        if was:
+            save_enabled()
+        was_on = key in STATE.on or key in STATE.arming
+        if was_on:
+            _turn_off_locked(key)
+            _keep_awake()
+    if not was:
+        return {"key": key, "name": name, "message": f"{name} wasn't enabled. Nothing to change."}
+    return {"key": key, "name": name, "message": f"{name} can no longer ask for approvals"
+            + (". Its approvals were on; they're off now and its own rules are back." if was_on else ".")}
+
+
+def expire_check():
+    """Lapse every enable whose week (or --days) is up: approvals off, rules back."""
+    now = time.time()
+    with STATE.lock:
+        gone = [k for k, e in STATE.enabled.items() if e["until"] <= now]
+        for k in gone:
+            STATE.enabled.pop(k, None)
+            if k in STATE.on or k in STATE.arming:
+                _turn_off_locked(k)
+        if gone:
+            save_enabled()
+            _keep_awake()
+    return gone
+
+
+def _expiry_loop():
+    while True:
+        time.sleep(EXPIRY_CHECK)
+        try:
+            expire_check()
+        except Exception:
+            pass
+
+
+def mac_status():
+    with STATE.lock:
+        rows = ([{"name": project_name(MAIN_PATH), "path": MAIN_PATH, "left": "no expiry", "until": None,
+                  "on": MAIN_KEY in STATE.on, "arming": False}] if MAIN_KEY else [])
+        for k, e in sorted(STATE.enabled.items(), key=lambda kv: kv[1]["until"]):
+            rows.append({"name": e["name"], "path": e["path"], "left": left_label(k) or "lapsed",
+                         "until": e["until"], "on": k in STATE.on or k in STATE.arming,
+                         "arming": k in STATE.arming})
+    return {"workspaces": rows}
+
+
+def decide(pid, decision):
+    with STATE.lock:
+        p = STATE.pending.get(pid)
+        if not p:
+            return False
+        p["decision"] = "allow" if decision == "allow" else "deny"
+        p["event"].set()
+        return True
+
+
+def hook_wait(command, session_id, cwd=""):
+    """Called by the gate for one shell command. The command belongs to its chat's
+    workspace; failing that, to the most specific workspace holding its folder.
+    'pass' = that workspace's approvals are off, so Kiro's normal rules apply.
+    Otherwise it waits for the phone: 'allow' | 'deny' | 'ask' (laptop prompt)."""
+    chats = all_chats()
+    c = find_chat(session_id, chats)
+    keys = []
+    if c:
+        keys.append(c["projKey"])
+    w = workspace_for_dir(cwd, known_workspaces(chats))
+    if w and w not in keys:
+        keys.append(w)
+    ev = threading.Event()
+    pid = secrets.token_hex(6)
+    with STATE.lock:
+        hit = [k for k in keys if k in STATE.on or k in STATE.arming]   # its chat's workspace first
+        if not hit:
+            if c is None and not (cwd or "").strip():
+                return "ask"       # no chat and no folder: can't tell, so the laptop asks
+            if any(time.time() - STATE.recent_off.get(k, 0) < RECENT_OFF_SECS for k in keys):
+                return "ask"       # just switched off: the laptop asks
+            return "pass"          # its workspace's approvals are off: Kiro's normal rules
+        key = hit[0]
+        if key in STATE.arming:
+            # The gate ran for this command, so hooks run where it came from. Only
+            # a chat of the workspace itself (or one we can't place, working in its
+            # folder) arms it; its rules then become allow-everything.
+            own = (c["projKey"] == key) if c else (w == key)
+            if own:
+                if enabled_path(key) is None:   # lapsed a moment ago
+                    _turn_off_locked(key)
+                    _keep_awake()
+                    return "ask"
+                _apply_allow_all_locked(key, STATE.arming[key])
+        STATE.pending[pid] = {"command": command, "session_id": session_id, "project": key,
+                              "created": time.time(), "event": ev, "decision": None}
+    ev.wait(HOOK_TIMEOUT)
+    with STATE.lock:
+        p = STATE.pending.pop(pid, None)
+    return (p and p.get("decision")) or "ask"
+
+
+def _norm_sid(s):
+    return (s or "").lower().replace("sess_", "")
+
+
+def find_chat(session_id, chats):
+    """The chat a hook session_id belongs to, or None."""
+    n = _norm_sid(session_id)
+    if not n:
+        return None
+    for c in chats:
+        cn = _norm_sid(c["id"])
+        if cn and (cn == n or cn.endswith(n) or n.endswith(cn)):
+            return c
+    return None
+
+
+def resolve_chat(session_id, chats):
+    """Map a hook session_id to a chat (id, title)."""
+    c = find_chat(session_id, chats)
+    return (c["id"], c["title"]) if c else (None, "a chat")
+
+
+def pending_snapshot():
+    with STATE.lock:
+        return bool(active_keys()), [(k, dict(command=v["command"], session_id=v.get("session_id", ""),
+                                              project=v.get("project"), created=v["created"]))
+                                     for k, v in sorted(STATE.pending.items(), key=lambda kv: kv[1]["created"])]
+
+
+def state_json(chats=None):
+    if chats is None:
+        chats = all_chats()
+    with STATE.lock:
+        on = sorted(active_keys())
+        arming = sorted(STATE.arming)
+    approvals, snap = pending_snapshot()
+    pend = []
+    for k, v in snap:
+        cid, title = resolve_chat(v["session_id"], chats)
+        pend.append({"id": k, "command": mask(v["command"], 240), "ago": ago(v["created"]),
+                     "chatId": cid, "chatTitle": title, "project": v.get("project")})
+    return {"approvals": approvals, "on": on, "arming": arming, "pending": pend}
+
+
+def install_hook():
+    if NO_HOOK:
+        return "skipped"
+    try:
+        os.makedirs(HOOK_DIR, exist_ok=True)
+        want = json.dumps(HOOK_JSON, indent=2)
+        cur = open(HOOK_FILE).read() if os.path.exists(HOOK_FILE) else None
+        if cur != want:
+            with open(HOOK_FILE, "w") as f:
+                f.write(want)
+            return "installed"
+        return "present"
+    except OSError as e:
+        return f"failed ({e})"
+
+
+def restore_on_exit():
+    try:
+        all_off()
+    except Exception:
+        pass
+
+
+def recover_after_crash():
+    """Restore every rules file a previous run left on allow-everything."""
+    files = set()
+    if PERMISSIONS_FILE and os.path.exists(PERMISSIONS_FILE + ".kpbak"):
+        files.add(PERMISSIONS_FILE)
+    try:
+        for h in os.listdir(WSROOTS):
+            p = os.path.join(WSROOTS, h, "permissions.yaml")
+            if os.path.exists(p + ".kpbak"):
+                files.add(p)
+    except OSError:
+        pass
+    for p in sorted(files):
+        made_file = os.path.getsize(p + ".kpbak") == 0
+        allow_all_off(p)
+        if made_file and p != PERMISSIONS_FILE:
+            try:
+                os.rmdir(os.path.dirname(p))   # a folder we had to create, if nothing else is in it
+            except OSError:
+                pass
+    return sorted(files)
+
+
+# ---------------------------------------------------------------------------
+# token + icons
+# ---------------------------------------------------------------------------
+
+def ensure_token():
+    try:
+        tok = open(TOKEN_FILE).read().strip()
+        if tok:
+            return tok
+    except OSError:
+        pass
+    tok = secrets.token_hex(24)
+    old = os.umask(0o077)
+    try:
+        with open(TOKEN_FILE, "w") as fh:
+            fh.write(tok + "\n")
+    finally:
+        os.umask(old)
+    return tok
+
+
+def _png(size, rgba):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    r, g, b, a = rgba
+    row = bytes((r, g, b, a)) * size
+    raw = b"".join(b"\x00" + row for _ in range(size))
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+
+
+def ensure_icons():
+    os.makedirs(WEB, exist_ok=True)
+    for size in (192, 512):
+        path = os.path.join(WEB, f"icon-{size}.png")
+        if not os.path.exists(path):
+            with open(path, "wb") as fh:
+                fh.write(_png(size, (11, 14, 19, 255)))
+
+
+# ---------------------------------------------------------------------------
+# http
+# ---------------------------------------------------------------------------
+
+TOKEN = ""
+MACKEY = ""
+
+
+def ensure_mac_key():
+    """A second secret, kept on the Mac (0600) for the approvals script. The
+    phone never gets it, so the phone can't enable a workspace or extend a week."""
+    try:
+        k = open(MACKEY_FILE).read().strip()
+        if k:
+            return k
+    except OSError:
+        pass
+    k = secrets.token_hex(24)
+    old = os.umask(0o077)
+    try:
+        with open(MACKEY_FILE, "w") as fh:
+            fh.write(k + "\n")
+    finally:
+        os.umask(old)
+    return k
+
+CTYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".webmanifest": "application/manifest+json",
+    ".png": "image/png",
+}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "KiroPhone/0.2"
+
+    def log_message(self, *a):
+        pass
+
+    def _token_ok(self):
+        q = parse_qs(urlparse(self.path).query)
+        supplied = q.get("token", [None])[0]
+        if supplied is None:
+            auth = self.headers.get("Authorization", "")
+            if auth.startswith("Bearer "):
+                supplied = auth[7:].strip()
+        if supplied is None:
+            cookie = self.headers.get("Cookie", "")
+            m = re.search(r"kp_token=([A-Za-z0-9_\-]+)", cookie)
+            supplied = m.group(1) if m else ""
+        return bool(supplied) and hmac.compare_digest(supplied, TOKEN)
+
+    def _read_body(self):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(n) if n > 0 else b""
+            return json.loads(raw.decode("utf-8") or "{}")
+        except (ValueError, OSError):
+            return {}
+
+    def _send(self, code, body, ctype="application/json", extra=None):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/healthz":
+            return self._send(200, "ok", "text/plain")
+        if not self._token_ok():
+            return self._send(401, "<h1>Kiro Phone</h1><p>Add ?token=... to the URL.</p>", "text/html; charset=utf-8")
+
+        if path in ("/", "/index.html"):
+            q = parse_qs(urlparse(self.path).query)
+            extra = {}
+            if q.get("token"):
+                extra["Set-Cookie"] = f"kp_token={TOKEN}; Path=/; Max-Age=2592000; SameSite=Strict; HttpOnly"
+            try:
+                body = open(os.path.join(WEB, "index.html"), "rb").read()
+            except OSError:
+                return self._send(500, "missing index.html", "text/plain")
+            return self._send(200, body, CTYPES[".html"], extra)
+
+        if path == "/api/projects":
+            return self._send(200, json.dumps({"projects": projects_list()}))
+        if path == "/api/chats":
+            q = parse_qs(urlparse(self.path).query)
+            key = q.get("project", [None])[0] or MAIN_KEY
+            folders, assigns = load_folders(key)
+            enabled = enabled_path(key) is not None
+            return self._send(200, json.dumps({
+                "chats": chat_list(assigns, key), "folders": folders,
+                "project": {"key": key, "approvable": enabled, "left": left_label(key) if enabled else None},
+                "state": state_json()}))
+        if path == "/api/chat":
+            q = parse_qs(urlparse(self.path).query)
+            detail = chat_detail(q.get("id", [""])[0])
+            if detail is None:
+                return self._send(404, json.dumps({"error": "not found"}))
+            return self._send(200, json.dumps(detail))
+        if path == "/api/state":
+            return self._send(200, json.dumps(state_json()))
+
+        safe = os.path.normpath(path).lstrip("/")
+        full = os.path.join(WEB, safe)
+        if os.path.commonpath([WEB, os.path.abspath(full)]) == WEB and os.path.isfile(full):
+            ext = os.path.splitext(full)[1]
+            return self._send(200, open(full, "rb").read(), CTYPES.get(ext, "application/octet-stream"))
+        return self._send(404, "not found", "text/plain")
+
+    def _mac_ok(self):
+        """The Mac-only key, and only from this Mac."""
+        if self.client_address[0] not in ("127.0.0.1", "::1"):
+            return False
+        auth = self.headers.get("Authorization", "")
+        supplied = auth[7:].strip() if auth.startswith("Bearer ") else ""
+        return bool(supplied) and bool(MACKEY) and hmac.compare_digest(supplied, MACKEY)
+
+    def _mac(self, path, body):
+        try:
+            if path == "/mac/enable":
+                r = enable_workspace(body.get("target"), str(body.get("cwd") or ""), body.get("days"))
+            elif path == "/mac/disable":
+                r = disable_workspace(body.get("target"), str(body.get("cwd") or ""))
+            elif path == "/mac/status":
+                r = mac_status()
+            else:
+                return self._send(404, json.dumps({"error": "not found"}))
+        except ValueError as e:
+            return self._send(400, json.dumps({"error": str(e)}))
+        return self._send(200, json.dumps(r))
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path.startswith("/mac/"):
+            if not self._mac_ok():
+                return self._send(403, json.dumps({"error": "Mac only"}))
+            return self._mac(path, self._read_body())
+        if not self._token_ok():
+            return self._send(401, json.dumps({"error": "unauthorized"}))
+        body = self._read_body()
+        if path == "/api/approvals":
+            key = str(body.get("project") or "")
+            if not key:   # a page from before per-workspace approvals: make it reload
+                return self._send(400, json.dumps({"error": "Reload the app."}))
+            on = set_project_approvals(key, bool(body.get("on")))
+            return self._send(200, json.dumps({"project": key, "on": on, "approvals": on}))
+        if path == "/api/disconnect":
+            all_off()
+            return self._send(200, json.dumps({"approvals": False}))
+        if path == "/api/decide":
+            ok = decide(str(body.get("id", "")), body.get("decision"))
+            return self._send(200, json.dumps({"ok": ok}))
+        if path == "/api/move":
+            try:
+                r = move_chat(str(body.get("chatId", "")), body.get("folderId") or None)
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
+        if path == "/hook":
+            action = hook_wait(str(body.get("command", "")), str(body.get("session_id", "")),
+                               str(body.get("cwd", "")))
+            return self._send(200, json.dumps({"action": action}))
+        return self._send(404, json.dumps({"error": "not found"}))
+
+    do_HEAD = do_GET
+
+
+class ThreadingServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.1.1", 1))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+def main():
+    global TOKEN, MACKEY
+    os.makedirs(WEB, exist_ok=True)
+    TOKEN = ensure_token()
+    MACKEY = ensure_mac_key()
+    ensure_icons()
+
+    # Recover from a crash that left any workspace on allow-everything.
+    recovered = recover_after_crash()
+    try:
+        os.unlink(FLAG_FILE)
+    except OSError:
+        pass
+    with STATE.lock:
+        STATE.enabled = load_enabled()
+    expire_check()
+    threading.Thread(target=_expiry_loop, name="expiry", daemon=True).start()
+
+    hook_state = install_hook()
+    atexit.register(restore_on_exit)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: (restore_on_exit(), os._exit(0)))
+
+    httpd = ThreadingServer(("0.0.0.0", PORT), Handler)
+    ip = lan_ip()
+    print("Kiro Phone")
+    print(f"  on this Mac:   http://127.0.0.1:{PORT}/?token={TOKEN}")
+    print(f"  on your phone: http://{ip}:{PORT}/?token={TOKEN}   (same wifi)")
+    print(f"  gate hook: {hook_state}  (approvals start OFF; your laptop is normal)")
+    if recovered:
+        print(f"  restored {len(recovered)} rules file(s) a previous run left on allow-everything")
+    with STATE.lock:
+        en = ", ".join(f'{e["name"]} ({left_label(k)})' for k, e in STATE.enabled.items()) or "none"
+    mw = (project_name(MAIN_PATH) + " (always enabled)") if MAIN_PATH else "none (see local.json in the README)"
+    print(f"  main workspace: {mw}")
+    print(f"  enabled from the Mac: {en}")
+    print("  Ctrl+C to stop.")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        restore_on_exit()
+        print("\nstopped.")
+
+
+if __name__ == "__main__":
+    main()
