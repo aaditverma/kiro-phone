@@ -117,6 +117,8 @@ they were noted. "Now → next" at the bottom is where things stand.
 - The README is now a setup guide.
 - Second commit: the access key, the tunnel and login-item scripts, and an "away from
   home" section in the README.
+- Third commit: the README cut down to the setup steps and their commands, including
+  the home Wi-Fi and the phone's hotspot.
 - The working notes stay on the Mac. This file is the clean copy of the timeline.
 
 ### Now → next
