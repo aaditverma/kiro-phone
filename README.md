@@ -8,8 +8,9 @@ phone. It uses Python's standard library only, so there is nothing to install. (
 request [kirodotdev/Kiro#9460](https://github.com/kirodotdev/Kiro/issues/9460) asks for this in
 Kiro itself.)
 
-Built and tested with Kiro 1.4.86 on macOS and an Android phone. An iPhone should work the same
-way (see step 6) but hasn't been tried yet.
+Built and tested with Kiro 1.4.86 on macOS and an Android phone, on the home Wi-Fi and through a
+Cloudflare tunnel over mobile data. An iPhone should work the same way (see step 6) but hasn't been
+tried yet.
 
 ## How it works
 
@@ -25,11 +26,14 @@ way (see step 6) but hasn't been tried yet.
   shell command to your phone. Switching approvals off puts the real rules back.
 - A command you don't answer within 110 seconds goes to the normal prompt on the laptop. It never
   runs on its own.
+- Away from home, a tunnel (Cloudflare or ngrok) carries the phone's requests to the Mac. Anything
+  that comes through a tunnel also has to clear a 48-hour access key. On your home network there's
+  no key.
 
 ## Set it up
 
 You need macOS, the Kiro IDE, Python 3 (`python3` in Terminal) and a phone on the same Wi-Fi as
-the Mac. Node.js is only needed for two of the tests.
+the Mac. Node.js is only needed for three of the tests.
 
 ### 1. Put the code in `~/kiro-phone`
 
@@ -94,6 +98,7 @@ code for this page", scan the code with the phone's camera, then close the windo
 
 - **Android:** Chrome can only add a plain shortcut for an `http://` page. For a full-screen app,
   use Native Alpha from the Play Store: give it the address and turn on its full-screen option.
+  Over an `https://` tunnel address, Chrome can install it as an app.
 - **iPhone:** open the link in Safari, tap Share → Add to Home Screen, and leave "Open as Web App"
   on. Since iOS 17.2, Safari passes the sign-in to the home-screen app. If the page won't load,
   allow Safari under Settings → Privacy & Security → Local Network. When the 30-day sign-in runs
@@ -119,6 +124,99 @@ approvals on. It lasts 7 days unless you say otherwise:
 - The phone can't enable or extend a workspace: the script uses `mac-key`, which never leaves the
   Mac.
 
+## Reach it away from home
+
+On your home Wi-Fi the phone talks to the Mac directly. Away from home it needs a tunnel: a small
+program on the Mac that connects out to a service such as Cloudflare or ngrok, which gives you an
+`https://` address for the phone. Check your company's rules before you run a tunnel on a work
+computer: some security software deletes tunnel programs on sight.
+
+Never open port 8787 to the internet instead. While approvals are on, the phone approves commands
+on your Mac.
+
+### The access key
+
+Anything that comes through a tunnel has to clear a second lock, a 48-hour access key. Requests on
+your home network never see it.
+
+```bash
+~/kiro-phone/approvals key      # make a key; the previous one stops working at once
+~/kiro-phone/approvals status   # the last line says whether a key is active and how long it has left
+```
+
+Make one before you leave the Mac. On the phone, the tunnel's address shows a key screen: type the
+key there (capitals and dashes don't matter). **Disconnect** in the app's footer logs that phone out
+again. It leaves approvals as they are, so logging back in carries on where you were.
+
+### The first visit on a new address
+
+Each new address needs the token once, because the sign-in belongs to the address. Open
+`<address>/?token=<your token>` on the phone; after that the plain address works for 30 days. This
+opens it in a private Chrome window on the Mac without showing the token, so you can make a QR code
+from it as in step 5:
+
+```bash
+open -na "Google Chrome" --args --incognito "https://<address>/?token=$(cat ~/kiro-phone/token)"
+```
+
+### Option 1: Cloudflare quick tunnel (free, no account)
+
+Download `cloudflared` for macOS from
+[Cloudflare's releases](https://github.com/cloudflare/cloudflared/releases) into `~/kiro-phone`
+(git ignores it), then run:
+
+```bash
+~/kiro-phone/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8787
+```
+
+It prints an address like `https://random-words.trycloudflare.com`; give it a minute before it
+opens. The address stays the same while cloudflared keeps running, and changes every time it starts
+again, so each restart means a new first visit. Cloudflare says quick tunnels are for testing only.
+
+### Option 2: Cloudflare named tunnel (a fixed address on your own domain)
+
+You need a free Cloudflare account and a domain on it.
+
+1. In the Cloudflare dashboard, go to Networking → Tunnels → Create a tunnel, choose Cloudflared and
+   name it `kiro-phone`. Copy only the token from the install command it shows. You don't need the
+   service that command installs: running cloudflared as yourself is enough.
+2. Add a route to the tunnel: a public hostname such as `kiro.yourdomain.com`, type HTTP, URL
+   `localhost:8787`.
+3. Save the token without pasting it anywhere: copy it, then run
+   `pbpaste > ~/kiro-phone/cloudflare-token && chmod 600 ~/kiro-phone/cloudflare-token`. Git
+   ignores this file. The token works like a password for the tunnel.
+4. Run the tunnel:
+   `~/kiro-phone/cloudflared tunnel --no-autoupdate run --token-file ~/kiro-phone/cloudflare-token`
+5. On the phone, make the first visit to `https://kiro.yourdomain.com/?token=…`, type the key, and
+   add it to the home screen. The address never changes, so the sign-in lasts 30 days.
+
+Optional: Cloudflare Access can put a sign-in page in front of the address that emails you a
+one-time code. It's free for up to 50 users, but Cloudflare asks for a card on file.
+
+### Option 3: ngrok
+
+`remote/start.sh` starts the server if it isn't running, opens an ngrok tunnel and prints the phone
+link. It needs the `ngrok` program in `~/kiro-phone` or on your PATH, and a free ngrok account (run
+`ngrok config add-authtoken <your token>` once). On the free plan ngrok keeps the same address for
+you. It allows 20,000 requests a month, which is about 7 hours of watching at the app's refresh rate.
+
+### Start it when you log in
+
+`remote/com.kiro.phone.plist` is a login item that runs `remote/start.sh` (the ngrok route) when you
+log in, and starts it again if it stops. It's off until you install it, so only do that once the
+tunnel works by hand:
+
+```bash
+sed "s|__HOME__|$HOME|g" ~/kiro-phone/remote/com.kiro.phone.plist > ~/Library/LaunchAgents/com.kiro.phone.plist
+launchctl load -w ~/Library/LaunchAgents/com.kiro.phone.plist
+```
+
+To turn it off: `launchctl unload -w ~/Library/LaunchAgents/com.kiro.phone.plist`, then delete that
+file. For a Cloudflare tunnel, `start.sh` would need to run cloudflared instead of ngrok.
+
+Cloudflare and ngrok both decrypt the traffic at their end, so they can see what passes through: chat
+text and commands. A VPN between your phone and the Mac, such as Tailscale, avoids that.
+
 ## Using it
 
 - **Side menu** (tap ☰ or swipe in from the left edge): every project with Kiro chats. Each shows a
@@ -132,7 +230,8 @@ approvals on. It lasts 7 days unless you say otherwise:
   a sheet rises with the command and **Allow** / **Reject**. Swipe the sheet down to read the chat;
   the command keeps waiting.
 - **Footer:** the Approvals switch for the workspace on screen (greyed out as "View only" where it
-  can't be used), and **Disconnect**, which switches approvals off everywhere.
+  can't be used), and **Disconnect**, which logs this phone out (away from home it goes back to the
+  key screen). Disconnect leaves approvals as they are.
 
 While a workspace's approvals are on:
 
@@ -145,9 +244,9 @@ While a workspace's approvals are on:
   reaches your phone. That proves Kiro runs the hook there, since Kiro runs no hooks in a window it
   doesn't trust.
 
-Switching a workspace off, Disconnect or stopping the server puts the real rules back at once.
-After a crash or a Mac restart, the server puts them back the next time it starts, and it always
-starts with every workspace off. Enables keep counting across restarts.
+Switching a workspace off or stopping the server puts the real rules back at once. After a crash or
+a Mac restart, the server puts them back the next time it starts, and it always starts with every
+workspace off. Enables keep counting across restarts.
 
 ### Moving chats between folders
 
@@ -170,10 +269,11 @@ kill $(lsof -tiTCP:8787 -sTCP:LISTEN)   # stop: switches every workspace off and
 ```
 
 - **Restart:** stop it, then start it again (step 3). Only one server can use port 8787.
-- **After a Mac restart:** start it again. It doesn't start on its own yet.
-- **Remove:** stop the server, then delete `~/.kiro/hooks/kiro-phone-gate.json` and `~/kiro-phone`.
-  If the server ever stopped hard while approvals were on, start it once and stop it again first:
-  starting puts back any rules it left on allow-everything.
+- **After a Mac restart:** start it again, unless you've installed the login item.
+- **Remove:** turn off the login item if you installed it, stop the server and any tunnel, then
+  delete `~/.kiro/hooks/kiro-phone-gate.json` and `~/kiro-phone`. If the server ever stopped hard
+  while approvals were on, start it once and stop it again first: starting puts back any rules it
+  left on allow-everything.
 
 ## Tests
 
@@ -181,29 +281,34 @@ kill $(lsof -tiTCP:8787 -sTCP:LISTEN)   # stop: switches every workspace off and
 python3 ~/kiro-phone/tests/run_all.py
 ```
 
-Each test starts its own throwaway server on its own port (8795 to 8799) with temp copies of the
-rules files, so none of them touches your real rules, your keys or the server on 8787. A few read
-your real chat records: they use the main workspace from `local.json`, or else the workspace with
-the most chats, and skip when the Mac has no Kiro chats.
+Each test starts its own throwaway server on its own port (8795 to 8800) with temp copies of the
+rules files and keys, so none of them touches your real rules, your keys or the server on 8787. A
+few read your real chat records: they use the main workspace from `local.json`, or else the
+workspace with the most chats, and skip when the Mac has no Kiro chats.
 
 ## Files
 
 In the repo:
 
-- `server.py`: the server (chat viewer, approvals engine, the phone's API and the Mac-only API).
+- `server.py`: the server (chat viewer, approvals engine, access key, the phone's API and the
+  Mac-only API).
 - `gate.py`: run by Kiro's hook before each tool call while any workspace's approvals are on.
-- `approvals`: the Mac script from step 7.
-- `web/`: the phone app.
+- `approvals`: the Mac script from steps 5 and 7 and the access key.
+- `web/`: the phone app, and `locked.html`, the key screen.
+- `remote/`: `start.sh` (server and ngrok tunnel) and `com.kiro.phone.plist` (the login item).
 - `tests/`: the tests and `run_all.py`.
 - `docs/TIMELINE.md`: what was decided and built, in order.
 
 Made on the Mac and never committed (see `.gitignore`):
 
 - `token`, `mac-key`: the phone's sign-in token and the Mac script's key. Secret.
+- `access-key`: the current access key's fingerprint and end time (not the key itself).
+- `cloudflare-token`, `ngrok.yml`: a tunnel's credentials, if you set one up. Secret.
 - `server.log`: the server's output, including the phone link with the token.
 - `enabled.json`: the workspaces enabled from the Mac, with their end times.
 - `approvals.on`: exists only while some workspace's approvals are on.
 - `local.json`: your settings (step 2).
+- `cloudflared`, `ngrok`, `remote/*.log`: tunnel programs and their logs.
 
 ## Privacy and safety
 
@@ -212,10 +317,11 @@ Made on the Mac and never committed (see `.gitignore`):
   up and put back), and a chat's folder entry in `layout.json` when you move it.
 - The server listens on every network the Mac is connected to, and the token is what keeps other
   devices out. Only use it on networks you trust.
-- Never open port 8787 to the internet: while approvals are on, the phone approves commands on your
-  Mac. To reach the Mac from another network, put a VPN, or a tunnel with its own login, in front.
-- Only the `approvals` script, with `mac-key`, can enable a workspace. The phone can only switch an
-  enabled workspace on or off.
+- Through a tunnel, the token and the access key both have to be right. The key lasts 48 hours, and
+  making a new one logs out every phone using the old one.
+- Only the `approvals` script, with `mac-key`, can enable a workspace or make a key, and its
+  requests are refused if they come through a tunnel. The phone can only switch an enabled
+  workspace on or off.
 - The Kiro agent never edits the rules files itself. Only the server does, when you use the switch.
 
 ## Known limits
@@ -228,3 +334,4 @@ Made on the Mac and never committed (see `.gitignore`):
 - A shell command from a chat whose workspace is off, run in a folder of a workspace that's on, also
   goes to the phone.
 - Lid closed means the Mac is asleep: nothing runs and the phone can't reach it.
+- The access key runs out after 48 hours, so make a fresh one if you'll be away longer.

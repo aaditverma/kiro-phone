@@ -66,7 +66,7 @@ function fetch(url, opts) {
       }
       return reply({ project: body.project, on: server.on.has(body.project), approvals: server.on.has(body.project) });
     }
-    if (url === "/api/disconnect") { server.on.clear(); server.arming.clear(); return reply({ approvals: false }); }
+    if (url === "/api/disconnect") { return reply({ loggedOut: true }); }   // logout; approvals untouched
     return reply({});
   }
   if (url === "/api/projects") return reply({ projects: projectsNow() });
@@ -81,9 +81,10 @@ function fetch(url, opts) {
   return Promise.reject(new Error("unexpected " + url));
 }
 
+let reloaded = false;
 const ctx = vm.createContext({
   document, localStorage, fetch, console,
-  window: { scrollTo() {}, innerHeight: 800, scrollY: 0 },
+  window: { scrollTo() {}, innerHeight: 800, scrollY: 0, location: { reload() { reloaded = true; } } },
   setInterval: () => 1, clearInterval() {}, setTimeout,
 });
 vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "web", "app.js"), "utf8"), ctx, { filename: "app.js" });
@@ -167,14 +168,16 @@ function check(name, ok, info) {
   check("main: off, alpha still on", !isOnSwitch() && tagOf("main") === "Off" && tagOf("alpha") === "On",
         sw().className + " " + tagOf("main") + "/" + tagOf("alpha"));
 
-  // 7. Disconnect from a view-only screen turns everything off
+  // 7. Disconnect now logs out (reloads to the key screen); approvals are left as they are
+  server.on.add("ab");   // alpha on, so we can see Disconnect does NOT turn it off
   ctx.selectProject("vo", "site");
   await flush();
+  reloaded = false;
   byId.disconnect.onclick();
   await flush();
   check("Disconnect: request sent", posts[posts.length - 1].url === "/api/disconnect");
-  check("Disconnect: every workspace Off", tagOf("alpha") === "Off" && tagOf("main") === "Off" && server.on.size === 0,
-        tagOf("alpha") + "/" + tagOf("main"));
+  check("Disconnect: approvals left untouched (logout, not stop)", server.on.has("ab"), Array.from(server.on).join());
+  check("Disconnect: reloads to the key screen", reloaded === true);
 
   console.log(fails.length ? "\n" + fails.length + " FAILED" : "\nALL PASSED");
   process.exit(fails.length ? 1 : 0);

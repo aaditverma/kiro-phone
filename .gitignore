@@ -8,7 +8,8 @@
 /approvals.on
 /server.log
 /local.json
-# ngrok's real config holds your authtoken (ngrok.yml.template is the safe copy)
+# Tunnel credentials: a named Cloudflare tunnel's token, ngrok's config with its authtoken
+/cloudflare-token
 /ngrok.yml
 
 # Notes about this Mac (the clean timeline is docs/TIMELINE.md)
@@ -24,7 +25,5 @@
 __pycache__/
 *.pyc
 .DS_Store
-# ngrok/launchd runtime logs
-/remote/ngrok.log
-/remote/launchd.out.log
-/remote/launchd.err.log
+# Tunnel and login-item logs
+/remote/*.log

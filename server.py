@@ -85,6 +85,12 @@ CAFFEINATE = os.environ.get("KIRO_PHONE_CAFFEINATE", "/usr/bin/caffeinate")   # 
 EXPIRY_CHECK = float(os.environ.get("KIRO_PHONE_EXPIRY_CHECK", "30"))   # seconds between lapse checks
 DEFAULT_DAYS = 7     # how long "approvals enable" lasts unless --days says otherwise
 MAX_DAYS = 30
+# Off-network key: a second wall that only guards requests arriving through a
+# tunnel (ngrok/Cloudflare). On the home network it never triggers. The Mac
+# mints it; the phone types it in; it lapses on its own after a couple of days.
+ACCESS_KEY_FILE = os.environ.get("KIRO_PHONE_ACCESSKEY") or os.path.join(_TEST_DIR or ROOT, "access-key")
+ACCESS_KEY_TTL = float(os.environ.get("KIRO_PHONE_KEY_TTL", str(48 * 3600)))   # 48 hours
+ACCESS_KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O/1/I/L: easy to read off the Mac and type
 HOOK_DIR = os.path.join(HOME, ".kiro", "hooks")
 HOOK_FILE = os.path.join(HOOK_DIR, "kiro-phone-gate.json")
 NO_HOOK = os.environ.get("KIRO_PHONE_NO_HOOK") == "1"
@@ -964,7 +970,7 @@ def mac_status():
             rows.append({"name": e["name"], "path": e["path"], "left": left_label(k) or "lapsed",
                          "until": e["until"], "on": k in STATE.on or k in STATE.arming,
                          "arming": k in STATE.arming})
-    return {"workspaces": rows}
+    return {"workspaces": rows, "access_key": access_key_status()}
 
 
 def decide(pid, decision):
@@ -1176,6 +1182,86 @@ def ensure_mac_key():
         os.umask(old)
     return k
 
+
+# ---------------------------------------------------------------------------
+# off-network access key (guards tunnel requests only)
+# ---------------------------------------------------------------------------
+
+def _key_hash(key):
+    # Normalise away spaces, hyphens and case so the phone matches however it's
+    # typed (the key is shown grouped as XXXX-XXXX-..., but plain works too).
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", key or "").upper()
+    return hashlib.sha256(("kp-access:" + cleaned).encode("utf-8")).hexdigest()
+
+
+def _read_access_key():
+    """The current key record, or None. Shape: {kid, hash, created, expires}."""
+    try:
+        rec = json.loads(open(ACCESS_KEY_FILE).read())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict) or not rec.get("hash") or not rec.get("kid"):
+        return None
+    return rec
+
+
+def generate_access_key():
+    """Mac only. Mint a fresh off-network key, store just its hash, and return
+    the plaintext this once. It replaces any earlier key, so a phone still
+    logged in under the old one is logged out (its unlock cookie names an old
+    key id that no longer matches)."""
+    key = "-".join("".join(secrets.choice(ACCESS_KEY_ALPHABET) for _ in range(4)) for _ in range(4))
+    now = int(time.time())
+    rec = {"kid": secrets.token_hex(4), "hash": _key_hash(key),
+           "created": now, "expires": now + int(ACCESS_KEY_TTL)}
+    old = os.umask(0o077)
+    try:
+        _atomic_write(ACCESS_KEY_FILE, json.dumps(rec))
+    finally:
+        os.umask(old)
+    return {"key": key, "kid": rec["kid"], "expires": rec["expires"]}
+
+
+def check_access_key(supplied):
+    """The current key record if `supplied` matches it and it hasn't lapsed, else None."""
+    supplied = (supplied or "").strip()
+    if not supplied:
+        return None
+    rec = _read_access_key()
+    if not rec or int(rec.get("expires", 0)) <= int(time.time()):
+        return None
+    return rec if hmac.compare_digest(_key_hash(supplied), str(rec["hash"])) else None
+
+
+def _unlock_sig(kid, expires):
+    """A signature only this server can make: tied to the login token (so the
+    unlock cookie can't be forged) and to the key id (so a new key voids it)."""
+    return hmac.new(TOKEN.encode("utf-8"), f"{kid}.{expires}".encode("utf-8"),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+def mint_unlock_cookie(rec):
+    max_age = max(1, int(rec["expires"]) - int(time.time()))
+    val = f'{rec["kid"]}.{rec["expires"]}.{_unlock_sig(rec["kid"], rec["expires"])}'
+    return f"kp_unlock={val}; Path=/; Max-Age={max_age}; SameSite=Strict; HttpOnly"
+
+
+def _hours_label(secs):
+    if secs >= 3600:
+        return f"{int(round(secs / 3600.0))}h left"
+    return f"{max(1, int(round(secs / 60.0)))}m left"
+
+
+def access_key_status():
+    rec = _read_access_key()
+    if not rec:
+        return {"active": False, "left": None, "expires": None}
+    left = int(rec["expires"]) - int(time.time())
+    if left <= 0:
+        return {"active": False, "left": "expired", "expires": rec["expires"]}
+    return {"active": True, "left": _hours_label(left), "expires": rec["expires"]}
+
+
 CTYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -1183,6 +1269,12 @@ CTYPES = {
     ".webmanifest": "application/manifest+json",
     ".png": "image/png",
 }
+
+# A request carrying any of these came in through a tunnel/proxy (ngrok,
+# Cloudflare), i.e. from off this network. A direct LAN or localhost request
+# sets none of them, so the key gate below never fires at home.
+FORWARD_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+                   "Forwarded", "Cf-Connecting-Ip", "Cf-Ray", "Ngrok-Trace-Id")
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1203,6 +1295,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
             m = re.search(r"kp_token=([A-Za-z0-9_\-]+)", cookie)
             supplied = m.group(1) if m else ""
         return bool(supplied) and hmac.compare_digest(supplied, TOKEN)
+
+    def _remote(self):
+        """True when the request reached us through a tunnel (off this network)."""
+        return any(self.headers.get(h) for h in FORWARD_HEADERS)
+
+    def _unlocked(self):
+        """True when this phone holds a valid, unexpired unlock cookie for the
+        current key. A newly minted key (different kid) makes old cookies fail."""
+        cookie = self.headers.get("Cookie", "")
+        m = re.search(r"kp_unlock=([A-Za-z0-9._\-]+)", cookie)
+        if not m:
+            return False
+        parts = m.group(1).split(".")
+        if len(parts) != 3:
+            return False
+        kid, expires, sig = parts
+        rec = _read_access_key()
+        if not rec or str(rec["kid"]) != kid or str(rec["expires"]) != expires:
+            return False
+        if int(rec["expires"]) <= int(time.time()):
+            return False
+        return hmac.compare_digest(sig, _unlock_sig(kid, expires))
+
+    def _locked_out(self):
+        """Off-network and not yet unlocked with the key. Never true on the LAN."""
+        return self._remote() and not self._unlocked()
 
     def _read_body(self):
         try:
@@ -1234,16 +1352,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self._token_ok():
             return self._send(401, "<h1>Kiro Phone</h1><p>Add ?token=... to the URL.</p>", "text/html; charset=utf-8")
 
+        locked = self._locked_out()
+
         if path in ("/", "/index.html"):
             q = parse_qs(urlparse(self.path).query)
             extra = {}
             if q.get("token"):
                 extra["Set-Cookie"] = f"kp_token={TOKEN}; Path=/; Max-Age=2592000; SameSite=Strict; HttpOnly"
+            page = "locked.html" if locked else "index.html"
             try:
-                body = open(os.path.join(WEB, "index.html"), "rb").read()
+                body = open(os.path.join(WEB, page), "rb").read()
             except OSError:
-                return self._send(500, "missing index.html", "text/plain")
+                return self._send(500, f"missing {page}", "text/plain")
             return self._send(200, body, CTYPES[".html"], extra)
+
+        # Off-network and still locked: the key screen is all that is served.
+        if locked:
+            return self._send(403, json.dumps({"error": "locked"}))
 
         if path == "/api/projects":
             return self._send(200, json.dumps({"projects": projects_list()}))
@@ -1273,8 +1398,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self._send(404, "not found", "text/plain")
 
     def _mac_ok(self):
-        """The Mac-only key, and only from this Mac."""
-        if self.client_address[0] not in ("127.0.0.1", "::1"):
+        """The Mac-only key, and only from this Mac directly: never through a
+        tunnel (a tunnelled request also looks like localhost, so block it by
+        the forwarding headers too)."""
+        if self._remote() or self.client_address[0] not in ("127.0.0.1", "::1"):
             return False
         auth = self.headers.get("Authorization", "")
         supplied = auth[7:].strip() if auth.startswith("Bearer ") else ""
@@ -1288,6 +1415,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 r = disable_workspace(body.get("target"), str(body.get("cwd") or ""))
             elif path == "/mac/status":
                 r = mac_status()
+            elif path == "/mac/key":
+                r = generate_access_key()
             else:
                 return self._send(404, json.dumps({"error": "not found"}))
         except ValueError as e:
@@ -1303,15 +1432,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self._token_ok():
             return self._send(401, json.dumps({"error": "unauthorized"}))
         body = self._read_body()
+        # The off-network key screen posts here; allowed even while locked.
+        if path == "/api/unlock":
+            rec = check_access_key(str(body.get("key", "")))
+            if not rec:
+                return self._send(403, json.dumps({"ok": False, "error": "That key is wrong or has expired."}))
+            return self._send(200, json.dumps({"ok": True}), extra={"Set-Cookie": mint_unlock_cookie(rec)})
+        if path == "/api/disconnect":
+            # Log out: drop the unlock cookie so this phone is back at the key
+            # screen. The tunnel stays up and approvals are left exactly as they
+            # are, so logging back in with the key resumes approving.
+            clear = "kp_unlock=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly"
+            return self._send(200, json.dumps({"loggedOut": True}), extra={"Set-Cookie": clear})
+        if self._locked_out():
+            return self._send(403, json.dumps({"error": "locked"}))
         if path == "/api/approvals":
             key = str(body.get("project") or "")
             if not key:   # a page from before per-workspace approvals: make it reload
                 return self._send(400, json.dumps({"error": "Reload the app."}))
             on = set_project_approvals(key, bool(body.get("on")))
             return self._send(200, json.dumps({"project": key, "on": on, "approvals": on}))
-        if path == "/api/disconnect":
-            all_off()
-            return self._send(200, json.dumps({"approvals": False}))
         if path == "/api/decide":
             ok = decide(str(body.get("id", "")), body.get("decision"))
             return self._send(200, json.dumps({"ok": ok}))

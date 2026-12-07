@@ -397,7 +397,8 @@ try:
           KA not in state()["on"] and open(rules_path(ALPHA)).read() == ORIGINAL and ASK in out2, (state(), out2))
     check("...and gone from enabled.json", KA not in json.load(open(enabled_file))["workspaces"])
 
-    # Disconnect turns everything off
+    # Disconnect logs out (off-network the phone drops back to the key screen).
+    # It leaves approvals exactly as they are, so logging back in resumes them.
     cli("enable", "alpha")
     phone(KM, True)
     phone(KA, True)
@@ -406,10 +407,13 @@ try:
     if pend:
         req("POST", "/api/decide", {"id": pend[0]["id"], "decision": "allow"})
     finish(p)
-    req("POST", "/api/disconnect", {})
+    _, dc = req("POST", "/api/disconnect", {})
     st = state()
-    check("Disconnect: nothing on, every rules file restored", not st["on"] and open(perm).read() == MAIN_ORIGINAL
-          and open(rules_path(ALPHA)).read() == ORIGINAL and not os.path.exists(flag), st)
+    check("Disconnect: logs out, approvals left untouched",
+          dc.get("loggedOut") is True and KM in st["on"] and KA in st["on"], (dc, st))
+    check("Disconnect: a logout does not restore rules files",
+          open(perm).read() == ALLOW_ALL and open(rules_path(ALPHA)).read() == ALLOW_ALL
+          and os.path.exists(flag), None)
 
     # crash with two workspaces on: the next start restores both and keeps the enable
     phone(KM, True)

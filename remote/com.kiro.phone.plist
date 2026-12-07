@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Start Kiro Phone (server + ngrok tunnel) when you log in, and keep it running.
+  No admin needed: this is a per-user LaunchAgent.
+
+  Enable it ONLY after the tunnel works by hand (authtoken set, remote/start.sh
+  prints a URL your phone can open). The sed line puts your home folder in place
+  of __HOME__ below:
+
+      sed "s|__HOME__|$HOME|g" ~/kiro-phone/remote/com.kiro.phone.plist > ~/Library/LaunchAgents/com.kiro.phone.plist
+      launchctl load -w ~/Library/LaunchAgents/com.kiro.phone.plist
+
+  Turn it off again:
+
+      launchctl unload -w ~/Library/LaunchAgents/com.kiro.phone.plist
+      rm ~/Library/LaunchAgents/com.kiro.phone.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.kiro.phone</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>__HOME__/kiro-phone/remote/start.sh</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>WorkingDirectory</key>
+  <string>__HOME__/kiro-phone</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__HOME__/kiro-phone/remote/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/kiro-phone/remote/launchd.err.log</string>
+</dict>
+</plist>

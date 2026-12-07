@@ -5,6 +5,7 @@
   approvals disable [NAME|PATH]             stop it asking now
   approvals status                          what's enabled, time left, on or off
   approvals link                            the phone link for the network you're on
+  approvals key                             a fresh off-network key (48h); type it on the phone when away
 
 NAME is the workspace's name as the phone's side menu shows it (e.g. my-site).
 With no NAME, the workspace holding the folder you run it from is used.
@@ -83,17 +84,23 @@ def main(argv):
     elif cmd == "disable":
         print(call("/mac/disable", {"target": target, "cwd": os.getcwd()})["message"])
     elif cmd == "status":
-        rows = call("/mac/status")["workspaces"]
+        res = call("/mac/status")
+        rows = res["workspaces"]
         if not rows:
             print("No workspace is enabled. Enable one with: approvals enable <name>")
-            return 0
-        w = max(len(r["name"]) for r in rows) + 3
+        w = max((len(r["name"]) for r in rows), default=0) + 3
         for r in rows:
             enabled = "enabled, no expiry" if r["until"] is None else r["left"]
             state = "approvals on" if r["on"] else "approvals off"
             if r.get("arming"):
                 state += " (starts at its next command)"
             print(f'{r["name"]:<{w}}{enabled:<22}{state}')
+        ak = res.get("access_key") or {}
+        print()
+        if ak.get("active"):
+            print(f'off-network key   active, {ak.get("left")}')
+        else:
+            print('off-network key   none (run "approvals key" to make one)')
     elif cmd == "link":
         try:
             token = open(os.path.join(ROOT, "token")).read().strip()
@@ -103,6 +110,17 @@ def main(argv):
         print("Open it once on the phone, on the same network. After that the address without")
         print("the ?token= part works. The link contains your sign-in token: don't paste it")
         print("into a chat or a message.")
+    elif cmd == "key":
+        r = call("/mac/key")
+        import time as _time
+        exp = r.get("expires")
+        until = _time.strftime("%a %-d %b, %-I:%M %p", _time.localtime(exp)) if exp else "48 hours from now"
+        print("Your off-network access key (type it on the phone when you're away from home):")
+        print()
+        print("    " + r["key"])
+        print()
+        print(f"It works until {until}. Run 'approvals key' again any time for a fresh one:")
+        print("the old key stops working at once and any phone using it is logged out.")
     else:
         fail(f'Unknown command "{cmd}". Try: approvals help')
     return 0

@@ -593,8 +593,12 @@ el("appr-switch").onclick = function () {
   }).catch(function () { pollState(); });
 };
 el("disconnect").onclick = function () {
-  post("/api/disconnect", {}).then(function () { onKeys = []; renderFooter(); renderDrawer(); pollState(); })
-    .catch(function () { pollState(); });
+  // Log out: the server drops the unlock cookie; reloading lands on the key
+  // screen when off-network, or just reopens the app at home. Approvals are
+  // left as they are, so logging back in resumes approving.
+  post("/api/disconnect", {}).then(function () {
+    if (window.location && window.location.reload) window.location.reload();
+  }).catch(function () { pollState(); });
 };
 el("allow").onclick = function () { decidePending("allow"); };
 el("reject").onclick = function () { decidePending("deny"); };

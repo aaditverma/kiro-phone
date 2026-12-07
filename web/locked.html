@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0B0E13" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="Kiro" />
+<title>Kiro Phone — locked</title>
+<style>
+  :root {
+    --bg: #0B0E13; --panel: #141A22; --panel-2: #1C232D; --line: #222A35;
+    --text: #E7EBF1; --muted: #8A94A3; --accent: #4C8DF6; --bad: #E5584D;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px);
+    min-height: 100vh;
+  }
+  .card {
+    width: 100%; max-width: 380px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 16px; padding: 28px 22px;
+  }
+  .lock { font-size: 1.7rem; line-height: 1; }
+  h1 { margin: 14px 0 6px; font-size: 1.3rem; font-weight: 650; }
+  p { margin: 0 0 20px; color: var(--muted); font-size: 0.92rem; line-height: 1.45; }
+  label { display: block; font-size: 0.78rem; color: var(--muted); margin: 0 0 8px; letter-spacing: .02em; }
+  input {
+    width: 100%; background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 12px; padding: 15px 14px;
+    font-size: 1.25rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: .14em; text-align: center; text-transform: uppercase;
+  }
+  input:focus { outline: none; border-color: var(--accent); }
+  button {
+    width: 100%; margin-top: 14px; padding: 15px; border: none; border-radius: 12px;
+    background: var(--accent); color: #fff; font-size: 1.02rem; font-weight: 600;
+  }
+  button:disabled { opacity: .5; }
+  .err { margin-top: 14px; min-height: 1.1em; color: var(--bad); font-size: 0.88rem; text-align: center; }
+  .foot { margin-top: 18px; color: var(--muted); font-size: 0.78rem; text-align: center; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="lock">&#128274;</div>
+    <h1>Enter your access key</h1>
+    <p>You're reaching this Mac from off your home network. Type the key you generated on the Mac to continue.</p>
+    <form id="form" autocomplete="off">
+      <label for="key">Access key</label>
+      <input id="key" name="key" type="text" inputmode="text" autocapitalize="characters"
+             autocorrect="off" spellcheck="false" autocomplete="off"
+             maxlength="24" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="Access key" />
+      <button id="go" type="submit">Unlock</button>
+    </form>
+    <div id="err" class="err" role="alert"></div>
+    <div class="foot">On the Mac: <code>approvals key</code></div>
+  </div>
+<script>
+  var form = document.getElementById("form");
+  var input = document.getElementById("key");
+  var go = document.getElementById("go");
+  var err = document.getElementById("err");
+  input.focus();
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var key = (input.value || "").trim();
+    if (!key) { input.focus(); return; }
+    go.disabled = true; err.textContent = "";
+    fetch("/api/unlock", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: key })
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; });
+    }).then(function (res) {
+      if (res.ok && res.j && res.j.ok) { window.location.reload(); return; }
+      err.textContent = (res.j && res.j.error) || "That key didn't work.";
+      go.disabled = false; input.select();
+    }).catch(function () {
+      err.textContent = "Couldn't reach the Mac. Try again.";
+      go.disabled = false;
+    });
+  });
+</script>
+</body>
+</html>

@@ -22,6 +22,7 @@ TESTS = [
     ("verify_multi.py", "every project listed; only the main workspace enabled by default"),
     ("test_workspaces.py", "weekly enable, per-workspace switch, lapse, crash, keep-awake, both gate fixes"),
     ("test_move.py", "move a chat between folders; cross-project refused; broken/missing layout"),
+    ("test_access.py", "off-network key gate: tunnel locked until the 48h key; LAN never locked"),
     ("footer_check.js", "phone screens: footer switch and side-menu tags"),
     ("md_render_check.js", "message formatting renders without errors"),
     ("move_check.js", "phone move sheet: long-press, folder list, Undo, toast"),

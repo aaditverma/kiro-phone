@@ -102,8 +102,12 @@ they were noted. "Now → next" at the bottom is where things stand.
 - **Decided:** ngrok's free plan for now, Cloudflare with an own domain later (paid).
 - **Built:** an access-key wall in front of the app that only guards off-network (tunnel)
   requests — a 48-hour key the Mac generates and the phone types in. Disconnect became a
-  logout. The ngrok agent and a start script are in place. Still to do: sign in to ngrok
-  with a free authtoken, then it runs end to end.
+  logout. A start script is in place.
+- **Blocked:** the Mac's security software removed ngrok as soon as it was downloaded, so
+  ngrok can't be used on this Mac.
+- **Worked:** a Cloudflare quick tunnel, end to end: the phone signed in through it with
+  the token and the key.
+- **Next:** a named Cloudflare tunnel, for a fixed address on a domain.
 
 ### Phase 15: On GitHub (7 Dec)
 - First commit to a private GitHub repo: the app as it was before the access-key work.
@@ -111,13 +115,16 @@ they were noted. "Now → next" at the bottom is where things stand.
   which git leaves out, and a check before every commit stops private names, addresses
   and keys from going in.
 - The README is now a setup guide.
+- Second commit: the access key, the tunnel and login-item scripts, and an "away from
+  home" section in the README.
 - The working notes stay on the Mac. This file is the clean copy of the timeline.
 
 ### Now → next
 - **Now:** viewing, per-workspace approvals and moving chats are live on the home Wi-Fi
   and on the phone's hotspot.
-- **In progress:** reaching the Mac from any network. The access key is built and live;
-  it just needs the free ngrok authtoken to run end to end.
-- **Next:** start on login (a launchd agent is ready to switch on).
+- **In progress:** a fixed address from any network. The access key is built and live,
+  and a Cloudflare quick tunnel works for testing; a named tunnel is next.
+- **Next:** start on login. The login item runs the ngrok script today, so it needs
+  switching to Cloudflare.
 - **Later, once approvals work across networks:** notifications, styling, and prompting
   from the phone.
