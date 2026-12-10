@@ -29,6 +29,12 @@ var projectKey = loadProjectKey();
 var projectName = "";
 var projects = [];
 
+// A phone alert's link opens one chat: /?open=<chat id>.
+var openLink = (function () {
+  try { return new URLSearchParams((window.location && window.location.search) || "").get("open"); }
+  catch (e) { return null; }
+})();
+
 var el = function (id) { return document.getElementById(id); };
 
 function loadCollapsed() { try { return new Set(JSON.parse(localStorage.getItem("kp_collapsed") || "[]")); } catch (e) { return new Set(); } }
@@ -487,6 +493,27 @@ function selectProject(key, name) {
   else restart(pollList, LIST_POLL);
 }
 
+// From an alert: switch to that chat's workspace, open the chat, and let the
+// approval sheet rise if one of its commands is waiting. ?open= is dropped from
+// the address first, so a reload doesn't reopen the chat.
+function openFromLink(id) {
+  try {
+    if (window.history && window.history.replaceState) window.history.replaceState(null, "", window.location.pathname || "/");
+  } catch (e) {}
+  api("/api/chat?id=" + encodeURIComponent(id)).then(function (d) {
+    if (d.project && d.project !== projectKey) {
+      projectKey = d.project;
+      projectName = d.projectName || "";
+      saveProjectKey();
+      renderDrawer();
+      renderFooter();
+    }
+    openDetail(id);
+    renderDetail(d);
+    pollState();
+  }).catch(function () {});
+}
+
 function openDrawer() { el("drawer").className = "drawer open"; el("drawer-scrim").className = "drawer-scrim open"; }
 function closeDrawer() { el("drawer").className = "drawer"; el("drawer-scrim").className = "drawer-scrim"; }
 
@@ -649,3 +676,4 @@ setInterval(pollProjects, 6000);
 restart(pollList, LIST_POLL);
 setInterval(pollState, STATE_POLL);
 pollState();
+if (openLink) openFromLink(openLink);

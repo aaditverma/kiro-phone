@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Login item: run the Cloudflare quick tunnel (remote/tunnel.sh) when you log in,
+  and start it again if it stops. Each restart gives it a new address; the server
+  alerts the phone. A per-user LaunchAgent: no admin needed. Install and remove:
+  README, Away from home.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.kiro.phone.tunnel</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>__HOME__/kiro-phone/remote/tunnel.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__HOME__/kiro-phone</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__HOME__/kiro-phone/remote/tunnel.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/kiro-phone/remote/tunnel.log</string>
+</dict>
+</plist>

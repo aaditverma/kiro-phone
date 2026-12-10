@@ -8,6 +8,11 @@
 /approvals.on
 /server.log
 /local.json
+# Phone alerts: the private ntfy channel name, and the Mac's certificates copied for it
+/notify.json
+/company-ca.pem
+# The quick tunnel's last address (the server keeps it to spot a new one)
+/tunnel.json
 # Tunnel credentials: a named Cloudflare tunnel's token, ngrok's config with its authtoken
 /cloudflare-token
 /ngrok.yml

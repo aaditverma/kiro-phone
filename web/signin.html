@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0B0E13" />
+<title>Kiro Phone — sign in</title>
+<style>
+  :root { --bg: #0B0E13; --panel: #141A22; --panel-2: #1C232D; --line: #222A35;
+          --text: #E7EBF1; --muted: #8A94A3; --accent: #4C8DF6; --bad: #E5584D; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+               font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif; }
+  body { display: flex; align-items: center; justify-content: center; min-height: 100vh;
+         padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px); }
+  .card { width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--line);
+          border-radius: 16px; padding: 28px 22px; }
+  .icon { font-size: 1.7rem; line-height: 1; }
+  h1 { margin: 14px 0 6px; font-size: 1.3rem; font-weight: 650; }
+  p { margin: 0 0 20px; color: var(--muted); font-size: 0.92rem; line-height: 1.45; }
+  label { display: block; font-size: 0.78rem; color: var(--muted); margin: 0 0 8px; letter-spacing: .02em; }
+  .row { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+          border-radius: 12px; padding: 15px 14px; font-size: 1rem; }
+  input:focus { outline: none; border-color: var(--accent); }
+  .paste { flex: none; padding: 0 14px; border: none; border-radius: 12px; background: #2A3340;
+           color: var(--text); font-size: 0.9rem; font-weight: 600; }
+  .go { width: 100%; margin-top: 14px; padding: 15px; border: none; border-radius: 12px;
+        background: var(--accent); color: #fff; font-size: 1.02rem; font-weight: 600; }
+  button:disabled { opacity: .5; }
+  .err { margin-top: 14px; min-height: 1.1em; color: var(--bad); font-size: 0.88rem; text-align: center; }
+  .foot { margin-top: 18px; color: var(--muted); font-size: 0.78rem; text-align: center; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">&#128273;</div>
+    <h1>Sign in to Kiro Phone</h1>
+    <p>This browser isn't signed in at this address yet. Paste your sign-in token, or your old sign-in link.</p>
+    <form id="form">
+      <label for="tok">Sign-in token</label>
+      <div class="row">
+        <input id="tok" name="password" type="password" autocomplete="current-password"
+               autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste here" />
+        <button id="paste" class="paste" type="button" hidden>Paste</button>
+      </div>
+      <button id="go" class="go" type="submit">Sign in</button>
+    </form>
+    <div id="err" class="err" role="alert"></div>
+    <div class="foot">Keep the token in your password manager.<br />It only goes between your phone and your Mac.</div>
+  </div>
+<script>
+  var input = document.getElementById("tok"), go = document.getElementById("go");
+  var err = document.getElementById("err"), paste = document.getElementById("paste");
+  // A pasted sign-in link works too: take the part after token=.
+  function tokenFrom(s) {
+    var m = String(s || "").match(/[?&#]token=([A-Za-z0-9_-]+)/);
+    return (m ? m[1] : String(s || "")).trim();
+  }
+  if (navigator.clipboard && navigator.clipboard.readText) {
+    paste.hidden = false;   // only on https (the tunnel); on the home network, paste by hand
+    paste.onclick = function () {
+      navigator.clipboard.readText().then(function (t) { input.value = t; }).catch(function () { input.focus(); });
+    };
+  }
+  document.getElementById("form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var tok = tokenFrom(input.value);
+    if (!/^[A-Za-z0-9_-]{24,}$/.test(tok)) { err.textContent = "That doesn't look like a sign-in token."; return; }
+    go.disabled = true; err.textContent = "";
+    fetch("/api/signin", { method: "POST", credentials: "same-origin",
+                           headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: tok }) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (res) {
+        if (res.ok && res.j && res.j.ok) { window.location.reload(); return; }   // keeps ?open= if an alert brought you here
+        err.textContent = (res.j && res.j.error) || "That token didn't work.";
+        go.disabled = false;
+      })
+      .catch(function () { err.textContent = "Couldn't reach the Mac. Try again."; go.disabled = false; });
+  });
+</script>
+</body>
+</html>

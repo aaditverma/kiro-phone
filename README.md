@@ -1,7 +1,11 @@
 # Kiro Phone
 
 Watch your Mac's Kiro chats on your phone, and allow or reject the shell commands they want to
-run. For macOS and the Kiro IDE. Python 3 only, nothing to install.
+run. For macOS and the Kiro IDE. The app is Python 3 only.
+
+Kiro can run the Terminal steps for you: after step 1, open `~/kiro-phone` in Kiro and ask it to
+set up Kiro Phone from this README. Steps marked **(you)** are clicks in Kiro, taps on your phone,
+or commands that print a secret, so do those yourself.
 
 ## Set up
 
@@ -18,28 +22,34 @@ phone.
 echo '{"main_workspace": "~/path/to/project"}' > ~/kiro-phone/local.json
 ```
 
-**3. Start the server.**
+**3. Start the server, now and at every login.** A login item runs it and restarts it if it stops.
 
 ```bash
-cd ~/kiro-phone && nohup python3 -u server.py >> server.log 2>&1 &
-curl -s http://127.0.0.1:8787/healthz    # prints ok
+sed "s|__HOME__|$HOME|g" ~/kiro-phone/remote/com.kiro.phone.server.plist > ~/Library/LaunchAgents/com.kiro.phone.server.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kiro.phone.server.plist
+sleep 3; curl -s http://127.0.0.1:8787/healthz    # prints ok
 ```
 
-**4. Trust your workspaces in Kiro.** Cmd+Shift+P → "Workspaces: Manage Workspace Trust". In a window
-that was already open, then run Cmd+Shift+P → "Developer: Reload Window".
+To restart it, run `kill $(lsof -tiTCP:8787 -sTCP:LISTEN)`: it comes back by itself, with every
+workspace's approvals off. Don't start a second server by hand.
 
-**5. Open it on your phone.** The phone and the Mac must be on the same network: your home Wi-Fi,
-or the Mac joined to your phone's hotspot. This opens the sign-in link in a private Chrome window.
-Right-click the page → "Create QR code for this page", and scan the code with your phone.
+**4. (you) Trust your workspaces in Kiro.** Cmd+Shift+P → "Workspaces: Manage Workspace Trust". In
+a window that was already open, then run Cmd+Shift+P → "Developer: Reload Window".
+
+**5. (you) Open it on your phone.** The phone and the Mac must be on the same network: your home
+Wi-Fi, or the Mac joined to your phone's hotspot. This opens the sign-in link in a private Chrome
+window. Right-click the page → "Create QR code for this page", and scan the code with your phone.
 
 ```bash
 open -na "Google Chrome" --args --incognito "$(~/kiro-phone/approvals link | head -1)"
 ```
 
-The Mac gets a different address on each network, so run it again after you switch. A hotspot's
-address can change each time you turn the hotspot on. No access key is needed on either network.
+Save the whole link from your phone's address bar in your password manager: away from home, the
+sign-in page asks for it. The Mac gets a different address on each network, so run the command
+again after you switch. A hotspot's address can change each time you turn the hotspot on. No
+access key is needed on either network.
 
-**6. Add it to the home screen.**
+**6. (you) Add it to the home screen.**
 - Android: Native Alpha (Play Store), with full screen on.
 - iPhone: Safari → Share → Add to Home Screen.
 
@@ -51,62 +61,91 @@ address can change each time you turn the hotspot on. No access key is needed on
 ~/kiro-phone/approvals status
 ```
 
+**8. (you) Phone alerts.** Your phone buzzes the moment a command waits for you, and when a chat
+finishes, asks you something, stops on an error, waits on a laptop prompt or goes quiet for 20
+minutes. Alerts only come from workspaces whose approvals are on. Tapping one opens that chat.
+They go through [ntfy](https://ntfy.sh), a free push service, and carry the workspace and chat
+names but never a command, a reply, your token or your key. Run this yourself: it prints your
+private channel name.
+
+```bash
+~/kiro-phone/approvals notify        # prints your private channel name and sends a test alert
+~/kiro-phone/approvals notify off    # stop alerts (the channel is kept)
+```
+
+On the phone, install ntfy (Play Store or App Store), tap +, type the channel name, turn on
+Instant delivery, and subscribe. Then run `approvals notify` again for a test alert. On Android,
+set ntfy's battery use to Unrestricted so alerts aren't delayed.
+
+Alert taps open Chrome, which needs your sign-in once per address. To use the phone's default
+browser instead, for example on an iPhone:
+
+```bash
+/usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:KIRO_PHONE_OPEN_IN string" ~/Library/LaunchAgents/com.kiro.phone.server.plist
+launchctl bootout gui/$(id -u)/com.kiro.phone.server; sleep 2
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kiro.phone.server.plist
+```
+
 ## Away from home
 
-This is for when the phone and the Mac are on different networks, for example the Mac at home and
-you on mobile data.
+For when the phone and the Mac are on different networks, for example the Mac at home and you on
+mobile data. This uses a free Cloudflare quick tunnel: no account and no domain.
 
-**1. Make an access key before you leave.** It lasts 48 hours. Type it on the phone's key screen.
+**1. Get `cloudflared`** into `~/kiro-phone`. On a work computer, check first that tunnel programs
+are allowed: some security software deletes them.
+
+```bash
+cd ~/kiro-phone && curl -fsSL -o cloudflared.tgz \
+  "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-$(uname -m | sed s/x86_64/amd64/).tgz" \
+  && tar -xzf cloudflared.tgz && rm cloudflared.tgz && ./cloudflared --version
+```
+
+**2. Start the tunnel, now and at every login.** A login item runs it and restarts it if it stops.
+
+```bash
+sed "s|__HOME__|$HOME|g" ~/kiro-phone/remote/com.kiro.phone.tunnel.plist > ~/Library/LaunchAgents/com.kiro.phone.tunnel.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kiro.phone.tunnel.plist
+sleep 30; ~/kiro-phone/approvals status    # "away address" shows https://something.trycloudflare.com
+```
+
+The address stays the same while the tunnel runs, and changes when it restarts: after a Mac
+restart, a crash, or Cloudflare dropping it. With phone alerts on, a "Kiro Phone · new address"
+alert brings you each new one, and while the tunnel is up, alert taps open it. The Mac must stay
+awake with its lid open. While any workspace's approvals are on, it won't fall asleep on its own.
+
+**3. (you) Make an access key before you leave.** It lasts 48 hours, and only the Mac can make a
+new one. Run it yourself: it prints the key.
 
 ```bash
 ~/kiro-phone/approvals key
 ```
 
-**2. Run a tunnel.** First put
-[`cloudflared`](https://github.com/cloudflare/cloudflared/releases) in `~/kiro-phone`.
+**4. (you) Sign in at the tunnel address,** once per address: tap the new-address alert, or open
+the away address in Chrome. Paste your sign-in link from step 5 of Set up, then type the key. The
+key screen adds the hyphens as you type.
 
-- **Quick tunnel:** free, with no account. It gets a new address each time it starts.
+**Other routes**, if the quick tunnel doesn't suit you:
+- **Named tunnel:** a fixed address on your own domain. In the Cloudflare dashboard, go to
+  Networking → Tunnels → Create a tunnel → Cloudflared, copy just its token, and add a route:
+  `kiro.yourdomain.com` → HTTP `localhost:8787`. Then save the token and run the tunnel instead of
+  step 2's login item:
 
   ```bash
-  ~/kiro-phone/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8787
+  pbpaste > ~/kiro-phone/cloudflare-token && chmod 600 ~/kiro-phone/cloudflare-token
+  TUNNEL_TOKEN="$(cat ~/kiro-phone/cloudflare-token)" ~/kiro-phone/cloudflared tunnel --no-autoupdate run
   ```
-
-- **Named tunnel:** a fixed address on your own domain.
-  1. In the Cloudflare dashboard, go to Networking → Tunnels → Create a tunnel → Cloudflared, and
-     copy just its token.
-  2. Add a route: `kiro.yourdomain.com` → HTTP `localhost:8787`.
-  3. Copy the token, then save it and run the tunnel:
-
-     ```bash
-     pbpaste > ~/kiro-phone/cloudflare-token && chmod 600 ~/kiro-phone/cloudflare-token
-     TUNNEL_TOKEN="$(cat ~/kiro-phone/cloudflare-token)" ~/kiro-phone/cloudflared tunnel --no-autoupdate run
-     ```
 
 - **ngrok:** run `~/kiro-phone/remote/start.sh`. It needs the `ngrok` program, and
   `ngrok config add-authtoken <token>` once.
 
-**3. Sign the phone in on the tunnel address.** You only need this once per address. Make a QR code
-from the private window as in step 5 of Set up.
-
-```bash
-open -na "Google Chrome" --args --incognito "https://<address>/?token=$(cat ~/kiro-phone/token)"
-```
-
-**Start at login.** This runs `remote/start.sh`, the ngrok route.
-
-```bash
-sed "s|__HOME__|$HOME|g" ~/kiro-phone/remote/com.kiro.phone.plist > ~/Library/LaunchAgents/com.kiro.phone.plist
-launchctl load -w ~/Library/LaunchAgents/com.kiro.phone.plist
-```
-
-Never open port 8787 to the internet itself. Keep `token`, `mac-key`, `server.log` and
-`cloudflare-token` private. Git ignores them.
+Never open port 8787 to the internet itself. Keep `token`, `mac-key`, `notify.json`, `server.log`
+and `cloudflare-token` private. Git ignores them.
 
 ## Stop, remove, test
 
 ```bash
-kill $(lsof -tiTCP:8787 -sTCP:LISTEN)                              # stop; puts the Kiro rules back
-launchctl unload -w ~/Library/LaunchAgents/com.kiro.phone.plist    # stop starting at login
-rm ~/.kiro/hooks/kiro-phone-gate.json                              # remove, after stopping
-python3 ~/kiro-phone/tests/run_all.py                              # tests; the .js ones need Node.js
+# stop the server and the tunnel, and remove their login items (the server puts the Kiro rules back)
+for n in server tunnel; do launchctl bootout gui/$(id -u)/com.kiro.phone.$n; rm -f ~/Library/LaunchAgents/com.kiro.phone.$n.plist; done
+rm ~/.kiro/hooks/kiro-phone-gate.json    # remove the hook, after stopping
+python3 ~/kiro-phone/tests/run_all.py    # tests; the .js ones need Node.js
 ```

@@ -107,7 +107,8 @@ they were noted. "Now → next" at the bottom is where things stand.
   ngrok can't be used on this Mac.
 - **Worked:** a Cloudflare quick tunnel, end to end: the phone signed in through it with
   the token and the key.
-- **Next:** a named Cloudflare tunnel, for a fixed address on a domain.
+- **Decided (10 Dec):** keep the free quick tunnel running at login, rather than pay for
+  a domain for a named tunnel (phase 17).
 
 ### Phase 15: On GitHub (7 Dec)
 - First commit to a private GitHub repo: the app as it was before the access-key work.
@@ -119,14 +120,32 @@ they were noted. "Now → next" at the bottom is where things stand.
   home" section in the README.
 - Third commit: the README cut down to the setup steps and their commands, including
   the home Wi-Fi and the phone's hotspot.
+- Fourth commit (10 Dec): phone alerts, the server and the quick tunnel started at
+  login, the sign-in page, and the quick-tunnel steps in the README.
 - The working notes stay on the Mac. This file is the clean copy of the timeline.
 
+### Phase 16: Phone alerts (7 to 8 Dec)
+- Alerts through ntfy, a free push service: the moment a command waits for approval,
+  and when a chat finishes, asks something, stops on an error, waits on a laptop prompt
+  or goes quiet for 20 minutes. Only for workspaces whose approvals are on. Tapping one
+  opens that chat with Allow / Reject up. Alerts never carry the command.
+- Found: Python keeps its own list of trusted certificates, so on a network that
+  inspects web traffic the alerts failed until the server used the Mac's certificates.
+- Checked on the phone: alerts arrive, and a tap opens the chat.
+
+### Phase 17: From any network, for free (10 Dec)
+- The server and a Cloudflare quick tunnel start at login, and each restarts itself if
+  it stops.
+- When the tunnel comes back at a new address, an alert brings it to the phone. A
+  sign-in page takes a pasted sign-in link or token, then the access key.
+- Alert taps open in Chrome, at the tunnel address while it's up.
+- Fixed: the server's connection queue was too short for the app's bursts through the
+  tunnel. The key screen now adds the hyphens as you type.
+- Checked: shell commands of every kind reach the phone; file changes inside the
+  workspace and artifacts don't.
+
 ### Now → next
-- **Now:** viewing, per-workspace approvals and moving chats are live on the home Wi-Fi
-  and on the phone's hotspot.
-- **In progress:** a fixed address from any network. The access key is built and live,
-  and a Cloudflare quick tunnel works for testing; a named tunnel is next.
-- **Next:** start on login. The login item runs the ngrok script today, so it needs
-  switching to Cloudflare.
-- **Later, once approvals work across networks:** notifications, styling, and prompting
-  from the phone.
+- **Now:** viewing, per-workspace approvals, moving chats and phone alerts work on the
+  home Wi-Fi, on the phone's hotspot and, through the quick tunnel, from any network.
+- **Next:** accepting Kiro's file-change reviews from the phone.
+- **Later:** styling, and prompting from the phone.

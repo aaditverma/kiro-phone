@@ -55,7 +55,7 @@
       <label for="key">Access key</label>
       <input id="key" name="key" type="text" inputmode="text" autocapitalize="characters"
              autocorrect="off" spellcheck="false" autocomplete="off"
-             maxlength="24" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="Access key" />
+             maxlength="19" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="Access key" />
       <button id="go" type="submit">Unlock</button>
     </form>
     <div id="err" class="err" role="alert"></div>
@@ -67,6 +67,24 @@
   var go = document.getElementById("go");
   var err = document.getElementById("err");
   input.focus();
+
+  // Type the key as XXXX-XXXX-XXXX-XXXX: a hyphen appears after every four
+  // characters, letters become capitals, anything else is dropped, and it stops at
+  // 16 characters. Pasting a key with or without hyphens gives the same.
+  function formatKey(value, deleting) {
+    var raw = String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 16);
+    var v = (raw.match(/.{1,4}/g) || []).join("-");
+    if (!deleting && raw.length && raw.length % 4 === 0 && raw.length < 16) v += "-";
+    return v;
+  }
+  function reformat(e) {
+    if (e && e.isComposing) return;   // let the keyboard finish what it's composing first
+    var deleting = !!(e && e.inputType && e.inputType.indexOf("delete") === 0);
+    var v = formatKey(input.value, deleting);
+    if (v !== input.value) input.value = v;
+  }
+  input.addEventListener("input", reformat);
+  input.addEventListener("compositionend", function () { reformat(null); });
   form.addEventListener("submit", function (e) {
     e.preventDefault();
     var key = (input.value || "").trim();

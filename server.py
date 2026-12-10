@@ -24,19 +24,24 @@ import http.server
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import shutil
 import signal
 import socket
+import ssl
+import string
 import struct
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import zlib
 from datetime import datetime, timezone
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 
 HOME = os.path.expanduser("~")
 ROOT = os.environ.get("KIRO_PHONE_ROOT") or os.path.join(HOME, "kiro-phone")
@@ -91,6 +96,32 @@ MAX_DAYS = 30
 ACCESS_KEY_FILE = os.environ.get("KIRO_PHONE_ACCESSKEY") or os.path.join(_TEST_DIR or ROOT, "access-key")
 ACCESS_KEY_TTL = float(os.environ.get("KIRO_PHONE_KEY_TTL", str(48 * 3600)))   # 48 hours
 ACCESS_KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O/1/I/L: easy to read off the Mac and type
+# Phone alerts through ntfy (ntfy.sh: a free push service with an Android app).
+# Off until `approvals notify` writes NOTIFY_FILE ({"topic", "on"}); the topic is a
+# private, random channel name. An alert names the workspace, the chat and what
+# happened, with a link that opens that chat: never a command, a reply, the token
+# or the access key.
+NOTIFY_FILE = os.environ.get("KIRO_PHONE_NOTIFY_FILE") or os.path.join(_TEST_DIR or ROOT, "notify.json")
+NTFY_SERVER = (os.environ.get("KIRO_PHONE_NTFY_SERVER") or "https://ntfy.sh").rstrip("/")
+# Certificates trusted for alert requests only: a network that inspects web traffic
+# re-signs it with the company's own certificate, which macOS trusts but this Python
+# doesn't. `approvals notify` copies the Mac's certificates here when that happens.
+NTFY_CAFILE = os.environ.get("KIRO_PHONE_NTFY_CAFILE") or os.path.join(_TEST_DIR or ROOT, "company-ca.pem")
+QUIET_MIN = float(os.environ.get("KIRO_PHONE_QUIET_MIN", "20"))      # mid-turn and quiet this long: alert
+NOTIFY_POLL = float(os.environ.get("KIRO_PHONE_NOTIFY_POLL", "5"))   # seconds between checks of the chats
+# Tapping an alert opens Chrome by name (not the phone's default browser).
+# "" opens the default browser instead.
+OPEN_IN = os.environ.get("KIRO_PHONE_OPEN_IN", "googlechrome://navigate?url=")
+# The Cloudflare quick tunnel (remote/tunnel.sh) reports its address on its local
+# status page. The server checks it, keeps the last one in TUNNEL_FILE, and alerts
+# the phone when it changes. While the tunnel is up, alert taps open the tunnel
+# address, which works from anywhere.
+# A test server (KIRO_PHONE_PERM set) ignores the real tunnel unless it's given one.
+TUNNEL_STATUS = (os.environ.get("KIRO_PHONE_TUNNEL_STATUS")
+                 or ("" if _TEST_DIR else "http://127.0.0.1:20241")).rstrip("/")
+TUNNEL_FILE = os.environ.get("KIRO_PHONE_TUNNEL_FILE") or os.path.join(_TEST_DIR or ROOT, "tunnel.json")
+TUNNEL_POLL = float(os.environ.get("KIRO_PHONE_TUNNEL_POLL", "15"))    # seconds between checks
+TUNNEL_WAIT = float(os.environ.get("KIRO_PHONE_TUNNEL_WAIT", "180"))   # wait this long for a new address to answer
 HOOK_DIR = os.path.join(HOME, ".kiro", "hooks")
 HOOK_FILE = os.path.join(HOOK_DIR, "kiro-phone-gate.json")
 NO_HOOK = os.environ.get("KIRO_PHONE_NO_HOOK") == "1"
@@ -584,6 +615,9 @@ def chat_detail(chat_id):
         "activity": activity,
         "ago": ago(parse_ts(last_ts) or target["mtime"]),
         "timeline": timeline,
+        # so a link from an alert can switch the phone to this chat's workspace
+        "project": target["projKey"],
+        "projectName": project_name(target["projPath"]) if target["projPath"] else "No workspace",
     }
     _detail_cache[chat_id] = (mtime, detail)
     return detail
@@ -970,7 +1004,8 @@ def mac_status():
             rows.append({"name": e["name"], "path": e["path"], "left": left_label(k) or "lapsed",
                          "until": e["until"], "on": k in STATE.on or k in STATE.arming,
                          "arming": k in STATE.arming})
-    return {"workspaces": rows, "access_key": access_key_status()}
+    return {"workspaces": rows, "access_key": access_key_status(), "alerts": bool(ntfy_topic()),
+            "tunnel": TUNNEL["url"] or None}
 
 
 def decide(pid, decision):
@@ -1020,6 +1055,7 @@ def hook_wait(command, session_id, cwd=""):
                 _apply_allow_all_locked(key, STATE.arming[key])
         STATE.pending[pid] = {"command": command, "session_id": session_id, "project": key,
                               "created": time.time(), "event": ev, "decision": None}
+    alert_approval(c, key)   # queued: never delays the wait below
     ev.wait(HOOK_TIMEOUT)
     with STATE.lock:
         p = STATE.pending.pop(pid, None)
@@ -1114,6 +1150,342 @@ def recover_after_crash():
             except OSError:
                 pass
     return sorted(files)
+
+
+# ---------------------------------------------------------------------------
+# phone alerts (ntfy)
+#
+# The moment a command starts waiting for the phone, and whenever a chat in a
+# workspace whose approvals are on finishes, asks you something, stops on an
+# error, waits on a laptop prompt or goes quiet mid-turn, one alert goes to the
+# private ntfy channel. Sending runs on its own thread, so a slow or failed alert
+# never holds up an approval.
+# ---------------------------------------------------------------------------
+
+ALERTS = queue.Queue()
+WATCH = {}          # chat id -> what the watcher last saw (only its own thread touches it)
+TUNNEL = {"url": "", "pending": "", "since": 0.0}   # the quick tunnel's address while it's up
+TOPIC_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
+
+
+def _notify_conf():
+    try:
+        d = json.loads(open(NOTIFY_FILE, encoding="utf-8").read())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def ntfy_topic():
+    """The private channel name while alerts are on, else ""."""
+    d = _notify_conf()
+    t = d.get("topic")
+    return t if (d.get("on") and isinstance(t, str) and TOPIC_RE.fullmatch(t)) else ""
+
+
+def _ntfy_context():
+    ctx = ssl.create_default_context()
+    if os.path.exists(NTFY_CAFILE):
+        try:
+            ctx.load_verify_locations(NTFY_CAFILE)
+            # A company's inspection certificate can fail Python's extra-strict
+            # format checks (on by default since 3.13) even though macOS accepts
+            # it. The signature chain and the host name are still checked.
+            ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+        except (OSError, ssl.SSLError):
+            pass
+    return ctx
+
+
+def _ntfy_open(req):
+    ctx = _ntfy_context() if NTFY_SERVER.startswith("https://") else None
+    return urllib.request.urlopen(req, timeout=10, context=ctx)
+
+
+def _why(e):
+    r = getattr(e, "reason", None)
+    return str(r if r is not None else e)[:200]
+
+
+def _post_alert(topic, a):
+    msg = {"topic": topic, "title": a["title"], "message": a["message"], "priority": a["priority"]}
+    if a.get("click"):
+        msg["click"] = a["click"]
+    req = urllib.request.Request(NTFY_SERVER + "/", data=json.dumps(msg).encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    with _ntfy_open(req) as r:
+        r.read()
+
+
+def _outside_open(req, timeout=10):
+    """An https request using the certificates this Mac trusts (see NTFY_CAFILE)."""
+    return urllib.request.urlopen(req, timeout=timeout, context=_ntfy_context())
+
+
+def app_link(chat_id=None):
+    """Where an alert's tap goes: the tunnel address while it's up (works from
+    anywhere), else this network's address, opened in Chrome (OPEN_IN)."""
+    base = TUNNEL["url"] or f"http://{lan_ip()}:{PORT}"
+    return OPEN_IN + base + "/" + (f"?open={quote(chat_id, safe='')}" if chat_id else "")
+
+
+def alert(title, message, priority=4, chat_id=None):
+    """Queue one alert; its link opens that chat. Does nothing while alerts are off."""
+    if not ntfy_topic():
+        return False
+    ALERTS.put({"title": title, "message": message, "priority": priority, "click": app_link(chat_id)})
+    return True
+
+
+def _alert_loop():
+    while True:
+        a = ALERTS.get()
+        topic = ntfy_topic()
+        if not topic:
+            continue
+        for attempt in (1, 2):
+            try:
+                _post_alert(topic, a)
+                break
+            except Exception as e:
+                if attempt == 2:
+                    print(f"  alert not sent: {_why(e)}", flush=True)
+                else:
+                    time.sleep(3)
+
+
+def alert_name(c):
+    """How an alert names a chat: its workspace, then its title."""
+    t = mask(c["title"], 80)
+    return f'{project_name(c["projPath"])} · {t}' if c["projPath"] else t
+
+
+def alert_approval(c, key):
+    if c:
+        alert(alert_name(c), "Needs your approval", 5, c["id"])
+    else:
+        alert(project_name(enabled_path(key) or ""), "Needs your approval", 5)
+
+
+def chat_moment(lines):
+    """What the watcher needs from a chat's recent lines: its last finished turn
+    (id, why it ended, the last reply), whether a turn is running, when it last
+    wrote anything, and its unanswered laptop prompts."""
+    end_id = stop = None
+    say = reply = ""
+    in_turn = False
+    last_ts = None
+    prompts = set()
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        p = row.get("payload") or {}
+        t = p.get("type")
+        ts = parse_ts(row.get("timestamp"))
+        if ts:
+            last_ts = ts
+        if t == "turn_start":
+            in_turn, say = True, ""
+        elif t == "assistant" and p.get("operationType") == "Say":
+            say = str(p.get("content") or "")
+        elif t == "turn_end":
+            in_turn = False
+            stop = p.get("stopReason") or "end_turn"
+            end_id = row.get("id") or f'{row.get("timestamp")}|{stop}'
+            reply = say
+            prompts.clear()
+        elif t == "pending_interaction" and p.get("interactionType") in ("tool_approval", "user_input"):
+            if p.get("toolCallId"):
+                prompts.add(p.get("toolCallId"))
+        elif t == "interaction_resolved":
+            prompts.discard(p.get("toolCallId"))
+    return {"end": end_id, "stop": stop, "reply": reply, "in_turn": in_turn,
+            "last_ts": last_ts, "prompts": prompts}
+
+
+def finish_message(m, status):
+    """An alert's text for a turn that just ended, or None when you stopped it."""
+    stop = m["stop"]
+    if stop == "cancelled":
+        return None
+    if stop == "error":
+        return "Stopped on an error."
+    if stop != "end_turn":
+        return f"Stopped ({mask(stop, 40)})."
+    reply = (m["reply"] or "").strip()
+    if status == "waiting_on_user" or reply.endswith("?"):
+        return "Is asking you something."
+    if len(reply) < 2:
+        return "Ended without a reply."
+    return "Finished. Its reply is waiting."
+
+
+def watch_once():
+    """One pass over the chats of workspaces whose approvals are on. A chat seen
+    for the first time is only recorded, so switching a workspace on, or
+    restarting the server, never replays old news."""
+    on = active_keys()
+    if not on or not ntfy_topic():
+        WATCH.clear()
+        return
+    now = datetime.now(timezone.utc)
+    live = set()
+    for c in all_chats():
+        if c["projKey"] not in on:
+            continue
+        live.add(c["id"])
+        m = chat_moment(tail_lines(c["messages"]))
+        w = WATCH.get(c["id"])
+        if w is None:
+            WATCH[c["id"]] = {"end": m["end"], "prompts": set(m["prompts"]), "quiet": False}
+            continue
+        if m["end"] and m["end"] != w["end"]:
+            w["end"] = m["end"]
+            msg = finish_message(m, c.get("status"))
+            if msg:
+                alert(alert_name(c), msg, 4, c["id"])
+        if m["prompts"] - w["prompts"]:
+            alert(alert_name(c), "Waiting for an approval on the laptop.", 4, c["id"])
+        w["prompts"] = set(m["prompts"])
+        quiet = bool(m["in_turn"] and m["last_ts"]
+                     and (now - m["last_ts"]).total_seconds() >= QUIET_MIN * 60)
+        if quiet and not w["quiet"]:
+            mins = max(1, int(round(QUIET_MIN)))
+            alert(alert_name(c), f"Has been quiet for {mins} minute{'s' if mins != 1 else ''}.", 4, c["id"])
+        w["quiet"] = quiet
+    for k in list(WATCH):
+        if k not in live:
+            WATCH.pop(k, None)
+
+
+def _watch_loop():
+    while True:
+        try:
+            watch_once()
+        except Exception:
+            pass
+        time.sleep(NOTIFY_POLL)
+
+
+def _tunnel_hostname():
+    """The quick tunnel's hostname from its local status page, or "" when it isn't running."""
+    if not TUNNEL_STATUS:
+        return ""
+    try:
+        with urllib.request.urlopen(TUNNEL_STATUS + "/quicktunnel", timeout=3) as r:
+            h = str(json.loads(r.read().decode("utf-8") or "{}").get("hostname") or "").strip().lower()
+    except Exception:
+        return ""
+    return h if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", h) else ""
+
+
+def _answers(url):
+    """Whether the app answers at a tunnel address yet (a new name takes a minute or so)."""
+    try:
+        with _outside_open(urllib.request.Request(url + "/healthz")) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def tunnel_check():
+    """Follow the quick tunnel's address, and alert the phone once when it's new:
+    after it answers, or after TUNNEL_WAIT seconds at the latest."""
+    h = _tunnel_hostname()
+    url = ("https://" + h) if h else ""
+    TUNNEL["url"] = url
+    if not url:
+        return
+    try:
+        last = json.loads(open(TUNNEL_FILE, encoding="utf-8").read()).get("url")
+    except (OSError, ValueError, AttributeError):
+        last = None
+    if url == last:
+        TUNNEL["pending"] = ""
+        return
+    if TUNNEL["pending"] != url:
+        TUNNEL["pending"], TUNNEL["since"] = url, time.time()
+    if TUNNEL_WAIT > 0 and time.time() - TUNNEL["since"] < TUNNEL_WAIT and not _answers(url):
+        return     # not answering yet: try again next time
+    _atomic_write(TUNNEL_FILE, json.dumps({"url": url, "since": int(time.time())}) + "\n")
+    TUNNEL["pending"] = ""
+    alert("Kiro Phone · new address", "The tunnel restarted. Tap to sign in at its new address.", 4)
+
+
+def _tunnel_loop():
+    while True:
+        try:
+            tunnel_check()
+        except Exception:
+            pass
+        time.sleep(TUNNEL_POLL)
+
+
+def _mac_certs():
+    """This Mac's certificates as PEM text: Apple's roots, the System keychain and
+    the keychains in the user's search list."""
+    found = []
+    for args in (["/usr/bin/security", "find-certificate", "-a", "-p",
+                  "/System/Library/Keychains/SystemRootCertificates.keychain"],
+                 ["/usr/bin/security", "find-certificate", "-a", "-p", "/Library/Keychains/System.keychain"],
+                 ["/usr/bin/security", "find-certificate", "-a", "-p"]):
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        found.extend(re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", r.stdout, re.S))
+    return list(dict.fromkeys(found))
+
+
+def _ntfy_check():
+    """None if the alert service answers over a verified connection, else why not."""
+    try:
+        with _ntfy_open(urllib.request.Request(NTFY_SERVER + "/v1/health")) as r:
+            r.read()
+        return None
+    except Exception as e:
+        return _why(e)
+
+
+def notify_setup(action):
+    """Mac only. `approvals notify`: alerts on (a new private channel the first
+    time), and a test alert. `approvals notify off`: alerts off, channel kept."""
+    d = _notify_conf()
+    topic = d.get("topic") if isinstance(d.get("topic"), str) and TOPIC_RE.fullmatch(d.get("topic")) else ""
+    if action == "off":
+        if topic:
+            _atomic_write(NOTIFY_FILE, json.dumps({"topic": topic, "on": False}) + "\n")
+        return {"on": False, "message": "Phone alerts are off. `approvals notify` turns them back on, "
+                                        "on the same channel."}
+    new = not topic
+    if new:
+        topic = "kp-" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(20))
+    _atomic_write(NOTIFY_FILE, json.dumps({"topic": topic, "on": True}) + "\n")   # 0600, like the keys
+    why = _ntfy_check()
+    if why and "CERTIFICATE_VERIFY_FAILED" in why and NTFY_SERVER.startswith("https://"):
+        pems = _mac_certs()
+        if pems:
+            _atomic_write(NTFY_CAFILE, "\n".join(pems) + "\n")
+            why = _ntfy_check()
+    sent = False
+    if not why:
+        try:
+            _post_alert(topic, {"title": "Kiro Phone", "priority": 4, "click": app_link(),
+                                "message": "Alerts are working. You'll get one whenever a chat needs you."})
+            sent = True
+        except Exception as e:
+            why = _why(e)
+    head = ("Phone alerts are on. A test alert was just sent to your phone." if sent else
+            "Phone alerts are on, but the test alert couldn't be sent: " + (why or "unknown error"))
+    lines = [head, "", "Your private alert channel" + (" (new):" if new else ":"), "", "    " + topic, "",
+             "On your phone, once: install ntfy from the Play Store, tap +, type the name",
+             "above, turn on Instant delivery, then tap Subscribe.",
+             "Alerts come only from workspaces whose approvals are on.",
+             "Keep the name private: anyone who has it can read your alerts.",
+             "Turn alerts off with: approvals notify off"]
+    return {"on": True, "new": new, "sent": sent, "error": why, "message": "\n".join(lines)}
 
 
 # ---------------------------------------------------------------------------
@@ -1350,6 +1722,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/healthz":
             return self._send(200, "ok", "text/plain")
         if not self._token_ok():
+            if path in ("/", "/index.html"):
+                # Not signed in at this address (or in this browser) yet: the page
+                # with a box to paste the sign-in token, or an old sign-in link.
+                try:
+                    return self._send(401, open(os.path.join(WEB, "signin.html"), "rb").read(), CTYPES[".html"])
+                except OSError:
+                    pass
             return self._send(401, "<h1>Kiro Phone</h1><p>Add ?token=... to the URL.</p>", "text/html; charset=utf-8")
 
         locked = self._locked_out()
@@ -1417,6 +1796,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 r = mac_status()
             elif path == "/mac/key":
                 r = generate_access_key()
+            elif path == "/mac/notify":
+                r = notify_setup(str(body.get("action") or "on"))
             else:
                 return self._send(404, json.dumps({"error": "not found"}))
         except ValueError as e:
@@ -1429,6 +1810,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self._mac_ok():
                 return self._send(403, json.dumps({"error": "Mac only"}))
             return self._mac(path, self._read_body())
+        if path == "/api/signin":
+            # The sign-in page posts the pasted token here: the one phone request
+            # that doesn't need it already. The right token gets the usual 30-day
+            # cookie; off this network the key screen still comes next.
+            supplied = str(self._read_body().get("token") or "").strip()
+            if supplied and TOKEN and hmac.compare_digest(supplied.encode("utf-8"), TOKEN.encode("utf-8")):
+                cookie = f"kp_token={TOKEN}; Path=/; Max-Age=2592000; SameSite=Strict; HttpOnly"
+                return self._send(200, json.dumps({"ok": True}), extra={"Set-Cookie": cookie})
+            return self._send(403, json.dumps({"ok": False, "error": "That isn't your sign-in token."}))
         if not self._token_ok():
             return self._send(401, json.dumps({"error": "unauthorized"}))
         body = self._read_body()
@@ -1473,6 +1863,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class ThreadingServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    # The phone's polls arrive in bursts, and through a tunnel each is a new
+    # connection. The default queue of 5 overflowed on 7 Dec ("connection reset").
+    request_queue_size = 128
 
 
 def lan_ip():
@@ -1503,6 +1896,9 @@ def main():
         STATE.enabled = load_enabled()
     expire_check()
     threading.Thread(target=_expiry_loop, name="expiry", daemon=True).start()
+    threading.Thread(target=_alert_loop, name="alerts", daemon=True).start()
+    threading.Thread(target=_watch_loop, name="watch", daemon=True).start()
+    threading.Thread(target=_tunnel_loop, name="tunnel", daemon=True).start()
 
     hook_state = install_hook()
     atexit.register(restore_on_exit)
@@ -1522,6 +1918,7 @@ def main():
     mw = (project_name(MAIN_PATH) + " (always enabled)") if MAIN_PATH else "none (see local.json in the README)"
     print(f"  main workspace: {mw}")
     print(f"  enabled from the Mac: {en}")
+    print(f"  phone alerts: {'on' if ntfy_topic() else 'off (set up with: approvals notify)'}")
     print("  Ctrl+C to stop.")
     try:
         httpd.serve_forever()

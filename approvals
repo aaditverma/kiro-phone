@@ -6,6 +6,7 @@
   approvals status                          what's enabled, time left, on or off
   approvals link                            the phone link for the network you're on
   approvals key                             a fresh off-network key (48h); type it on the phone when away
+  approvals notify [off]                    phone alerts: set up and send a test (or turn them off)
 
 NAME is the workspace's name as the phone's side menu shows it (e.g. my-site).
 With no NAME, the workspace holding the folder you run it from is used.
@@ -33,7 +34,7 @@ def fail(msg, code=1):
     sys.exit(code)
 
 
-def call(path, body=None):
+def call(path, body=None, timeout=15):
     try:
         key = open(MACKEY_FILE).read().strip()
     except OSError:
@@ -42,7 +43,7 @@ def call(path, body=None):
         f"http://127.0.0.1:{PORT}{path}", data=json.dumps(body or {}).encode("utf-8"), method="POST",
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         try:
@@ -101,6 +102,11 @@ def main(argv):
             print(f'off-network key   active, {ak.get("left")}')
         else:
             print('off-network key   none (run "approvals key" to make one)')
+        print("phone alerts      " + ("on" if res.get("alerts") else 'off (run "approvals notify" to set them up)'))
+        print("away address      " + (res.get("tunnel") or "none (the tunnel isn't running)"))
+    elif cmd == "notify":
+        action = "off" if rest[:1] == ["off"] else "on"
+        print(call("/mac/notify", {"action": action}, timeout=90)["message"])
     elif cmd == "link":
         try:
             token = open(os.path.join(ROOT, "token")).read().strip()
