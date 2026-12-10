@@ -151,8 +151,19 @@ they were noted. "Now → next" at the bottom is where things stand.
   new folder while it's still empty. The Session Folders extension shows it at once, with no
   change to the extension. Renaming and deleting folders stay in Kiro.
 
+### Phase 19: Can the phone send a prompt? (10 Dec)
+- Re-tested the old findings on the installed Kiro: a Kiro extension can now put a prompt
+  into an existing local chat. Nothing outside Kiro can, and the Kiro CLI isn't installed.
+- A throwaway test extension proved it. A prompt it sent was answered, and the commands that
+  prompt ran still came to the phone's approval sheet. A busy chat, or one open in another Kiro
+  window, refuses the prompt cleanly. The phone shows the prompt; Agent Focus doesn't.
+- **Decided:** prompting only in existing chats that a Kiro window has open, with its own switch
+  that works like Approvals. Send is greyed out while a chat is working. 10 a day.
+- Write-up with every command and output: `docs/PROMPTING_RESEARCH.md`.
+
 ### Now → next
-- **Now:** viewing, per-workspace approvals, moving chats and phone alerts work on the
-  home Wi-Fi, on the phone's hotspot and, through the quick tunnel, from any network.
-- **Next:** accepting Kiro's file-change reviews from the phone.
-- **Later:** styling, and prompting from the phone.
+- **Now:** viewing, per-workspace approvals, moving chats and phone alerts work on the home
+  Wi-Fi, on the phone's hotspot and, through the quick tunnel, from any network. Making folders
+  is built and goes live at the next server restart.
+- **Next:** sending prompts from the phone (phase 19's plan).
+- **Later:** accepting Kiro's file-change reviews from the phone, and styling.
