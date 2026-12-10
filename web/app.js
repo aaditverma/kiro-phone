@@ -119,7 +119,7 @@ function openMove(c) {
   if (!c) return;
   if (moveChat && moveChat.id === c.id && el("move-sheet").className.indexOf("open") >= 0) return;
   moveChat = c;
-  el("move-sub").textContent = c.title;
+  setMoveHead("Move to folder", c.title);
   renderMoveList(c);
   el("move-scrim").className = "move-scrim open";
   el("move-sheet").className = "move-sheet open";
@@ -127,6 +127,8 @@ function openMove(c) {
 
 function closeMove() {
   moveChat = null;
+  var typing = document.getElementById("nf-input");
+  if (typing && typing.blur) typing.blur();   // put the keyboard away
   el("move-scrim").className = "move-scrim";
   el("move-sheet").className = "move-sheet";
 }
@@ -147,9 +149,123 @@ function renderMoveList(c) {
   if (!c.folderId) none.appendChild(text("span", "tick", "\u2713"));
   none.onclick = function () { doMove(c, null, null); };
   box.appendChild(none);
-  if (!folders.length) {
-    box.appendChild(text("div", "move-empty", "This project has no folders yet. Make one in Kiro's Session Folders tab, then long-press a chat to file it."));
+  var add = text("button", "move-opt move-new");
+  add.appendChild(text("span", "plus", "+"));
+  add.appendChild(text("span", null, "New folder"));
+  add.onclick = function () { openNewFolder(c); };
+  box.appendChild(add);
+}
+
+// ---- make a folder (the last row of the Move to folder list) ----
+// The folder goes in the project on screen and the chat moves straight into it.
+// A name the project already has (any capitals) moves the chat there instead.
+
+function setMoveHead(title, sub) {
+  el("move-title").textContent = title;
+  el("move-sub").textContent = sub;
+}
+
+function folderNamed(name) {
+  var key = String(name || "").trim().replace(/\s+/g, " ").toLowerCase();
+  if (!key) return null;
+  var folders = (lastData && lastData.folders) || [];
+  for (var i = 0; i < folders.length; i++) { if (String(folders[i].name || "").toLowerCase() === key) return folders[i]; }
+  return null;
+}
+
+function openNewFolder(c) {
+  setMoveHead("New folder", "In " + (projectName || "this project"));
+  var box = el("move-list");
+  box.innerHTML = "";
+  var label = text("label", "nf-label", "Folder name");
+  label.setAttribute("for", "nf-input");
+  var input = document.createElement("input");
+  input.id = "nf-input";
+  input.className = "nf-input";
+  input.type = "text";
+  input.maxLength = 40;
+  input.placeholder = "e.g. Research";
+  input.value = "";
+  input.autocomplete = "off";
+  input.setAttribute("enterkeyhint", "done");
+  input.setAttribute("aria-describedby", "nf-msg");
+  var msg = text("div", "nf-note");
+  msg.id = "nf-msg";
+  msg.setAttribute("aria-live", "polite");
+  var actions = text("div", "nf-actions");
+  var create = text("button", "btn-create", "Create and move");
+  var back = text("button", "btn-back", "Back");
+  actions.appendChild(create);
+  actions.appendChild(back);
+  [label, input, msg, actions].forEach(function (x) { box.appendChild(x); });
+
+  function update() {
+    var name = input.value.trim();
+    var same = folderNamed(name);
+    msg.className = "nf-note";
+    msg.removeAttribute("role");
+    msg.textContent = same ? ("You already have a " + same.name + " folder here, so the chat moves into that one.") : "";
+    create.textContent = same ? ("Move to " + same.name) : "Create and move";
+    create.disabled = !name;
   }
+  function submit() {
+    var name = input.value.trim();
+    if (!name || create.disabled) return;
+    create.disabled = back.disabled = true;
+    post("/api/folder", { chatId: c.id, name: name }).then(function (r) {
+      closeMove();
+      var folders = lastData.folders = (lastData.folders || []);
+      if (r.created && !folders.some(function (f) { return f.id === r.folderId; })) folders.push({ id: r.folderId, name: r.folderName });
+      c.folderId = r.folderId;
+      (lastData.chats || []).forEach(function (x) { if (x.id === c.id) x.folderId = r.folderId; });
+      if (openId === null) renderList(lastData);
+      pollList();
+      showToast((r.created ? "Moved to new folder \u201C" + r.folderName + "\u201D" : "Moved to " + r.folderName),
+        function () { undoNewFolder(c, r); });
+    }).catch(function (e) {
+      back.disabled = false;
+      update();
+      msg.className = "nf-error";
+      msg.setAttribute("role", "alert");
+      msg.textContent = folderError(e, "Couldn't make the folder. Try again.");
+    });
+  }
+  input.oninput = update;
+  input.onkeydown = function (e) { if (e.key === "Enter") { e.preventDefault(); submit(); } };
+  create.onclick = submit;
+  back.onclick = function () { setMoveHead("Move to folder", c.title); renderMoveList(c); };
+  update();
+  try { input.focus(); } catch (e) {}
+}
+
+function undoNewFolder(c, r) {
+  post("/api/folder/undo", { chatId: c.id, folderId: r.folderId, prevFolderId: r.prevFolderId || null }).then(function (u) {
+    if (u.removedFolder) lastData.folders = (lastData.folders || []).filter(function (f) { return f.id !== r.folderId; });
+    c.folderId = u.folderId || null;
+    (lastData.chats || []).forEach(function (x) { if (x.id === c.id) x.folderId = u.folderId || null; });
+    if (openId === null) renderList(lastData);
+    pollList();
+    showToast(u.folderId ? ("Back in " + (u.folderName || "its folder")) : "Back in No folder", null);
+  }).catch(function (e) { showToast(folderError(e, "Couldn't undo it"), null); });
+}
+
+// A server from before this feature answers "not found": say what fixes it.
+function folderError(e, fallback) {
+  var m = e && e.message;
+  if (m === "not found" || m === "404") return "The Kiro Phone server on the Mac needs a restart before it can make folders. Nothing changed.";
+  return m || fallback;
+}
+
+// Keep the sheet above the on-screen keyboard while typing a folder name.
+function placeMoveSheet() {
+  var vv = window.visualViewport;
+  if (!vv) return;
+  var cover = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  el("move-sheet").style.bottom = cover ? (cover + "px") : "";
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", placeMoveSheet);
+  window.visualViewport.addEventListener("scroll", placeMoveSheet);
 }
 
 function doMove(c, folderId, folderName) {

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
 <meta name="theme-color" content="#0B0E13" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -58,11 +58,11 @@
 <div id="move-scrim" class="move-scrim"></div>
 <section id="move-sheet" class="move-sheet" aria-label="Move to folder">
   <div class="grabber"></div>
-  <div class="move-title">Move to folder</div>
+  <div id="move-title" class="move-title">Move to folder</div>
   <div id="move-sub" class="move-sub"></div>
   <div id="move-list"></div>
 </section>
-<div id="toast" class="toast" hidden>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden>
   <span id="toast-msg" class="toast-msg"></span>
   <button id="toast-undo" class="toast-undo">Undo</button>
 </div>

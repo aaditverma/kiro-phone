@@ -529,6 +529,105 @@ def move_chat(chat_id, folder_id):
     return {"ok": True, "chatId": chat_id, "folderId": folder_id or None, "folderName": name}
 
 
+FOLDER_NAME_MAX = 40
+# Folders this server made from the phone, so Undo may take one away again while
+# it's still empty. In memory only: after a restart, Undo just moves the chat back.
+MADE_FOLDERS = set()
+_ID_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
+SAVE_FAILED = ("Couldn't make it. Kiro's folders file couldn't be read, so nothing changed. "
+               "Try again, or make the folder in Kiro.")
+
+
+def _new_folder_id():
+    """An id in the Session Folders extension's own format (layout.js newId):
+    the time in ms in base 36, then six random base-36 characters."""
+    n, s = int(time.time() * 1000), ""
+    while n:
+        n, r = divmod(n, 36)
+        s = _ID_CHARS[r] + s
+    return (s or "0") + "".join(secrets.choice(_ID_CHARS) for _ in range(6))
+
+
+def clean_folder_name(name):
+    """Trimmed, inner runs of spaces folded to one, nothing unprintable, 1-40 characters."""
+    name = " ".join(str(name or "").split())
+    name = "".join(ch for ch in name if ch.isprintable())
+    if not name:
+        raise ValueError("Type a name for the folder.")
+    if len(name) > FOLDER_NAME_MAX:
+        raise ValueError(f"Use {FOLDER_NAME_MAX} characters or fewer.")
+    return name
+
+
+def _project_folder(folders, folder_id, project):
+    return next((f for f in folders if isinstance(f, dict) and f.get("id") == folder_id
+                 and f.get("project") == project), None)
+
+
+def make_folder(chat_id, name):
+    """The phone's "New folder": make a folder in the chat's own project and move
+    the chat into it. A name that project already has (any capitals - the
+    extension's rule) reuses that folder, so no second one is made. Folders are
+    only ever added; renaming and deleting stay in Kiro.
+    Returns {ok, chatId, folderId, folderName, created, prevFolderId}."""
+    name = clean_folder_name(name)
+    chat = next((c for c in all_chats() if c["id"] == chat_id), None)
+    if chat is None:
+        raise ValueError("That chat isn't on this Mac.")
+    project = chat["projKey"]
+    if not project:
+        raise ValueError("This chat has no project, so it can't go in a folder.")
+    with LAYOUT_LOCK:
+        try:
+            state = _read_layout_strict()
+        except ValueError:
+            raise ValueError(SAVE_FAILED)
+        folders, assignments = state["folders"], state["assignments"]
+        prev = assignments.get(chat_id)
+        prev = prev if isinstance(prev, str) and _project_folder(folders, prev, project) else None
+        key = name.casefold()
+        folder = next((f for f in folders if isinstance(f, dict) and f.get("project") == project
+                       and isinstance(f.get("name"), str) and f["name"].casefold() == key), None)
+        created = folder is None
+        if created:
+            folder = {"id": _new_folder_id(), "name": name, "project": project}
+            folders.append(folder)
+        assignments[chat_id] = folder["id"]
+        _write_layout(state)
+        if created:
+            MADE_FOLDERS.add(folder["id"])
+    return {"ok": True, "chatId": chat_id, "folderId": folder["id"], "folderName": folder["name"],
+            "created": created, "prevFolderId": prev}
+
+
+def undo_make_folder(chat_id, folder_id, prev_folder_id=None):
+    """Undo "New folder": put the chat back where it was and, if this server made
+    the folder and nothing else is in it now, take the folder away again. A folder
+    made in Kiro, or one another chat has gone into since, is left alone.
+    Returns {ok, chatId, folderId, folderName, removedFolder}."""
+    chat = next((c for c in all_chats() if c["id"] == chat_id), None)
+    if chat is None:
+        raise ValueError("That chat isn't on this Mac.")
+    project = chat["projKey"]
+    with LAYOUT_LOCK:
+        state = _read_layout_strict()
+        folders, assignments = state["folders"], state["assignments"]
+        back = _project_folder(folders, prev_folder_id, project) if prev_folder_id else None
+        if assignments.get(chat_id) == folder_id:
+            if back:
+                assignments[chat_id] = back["id"]
+            else:
+                assignments.pop(chat_id, None)
+        removed = False
+        if folder_id in MADE_FOLDERS and folder_id not in assignments.values():
+            state["folders"] = [f for f in folders if not (isinstance(f, dict) and f.get("id") == folder_id)]
+            MADE_FOLDERS.discard(folder_id)
+            removed = True
+        _write_layout(state)
+    return {"ok": True, "chatId": chat_id, "folderId": back["id"] if back else None,
+            "folderName": (back.get("name") or "Folder") if back else None, "removedFolder": removed}
+
+
 def chat_list(assigns=None, key=None):
     key = key or MAIN_KEY
     assigns = assigns or {}
@@ -1848,6 +1947,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/move":
             try:
                 r = move_chat(str(body.get("chatId", "")), body.get("folderId") or None)
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
+        if path == "/api/folder":
+            try:
+                r = make_folder(str(body.get("chatId", "")), body.get("name"))
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
+        if path == "/api/folder/undo":
+            try:
+                r = undo_make_folder(str(body.get("chatId", "")), str(body.get("folderId", "")),
+                                     body.get("prevFolderId") or None)
             except ValueError as e:
                 return self._send(400, json.dumps({"error": str(e)}))
             return self._send(200, json.dumps(r))

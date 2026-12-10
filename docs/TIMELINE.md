@@ -144,6 +144,13 @@ they were noted. "Now → next" at the bottom is where things stand.
 - Checked: shell commands of every kind reach the phone; file changes inside the
   workspace and artifacts don't.
 
+### Phase 18: Making folders from the phone (10 Dec)
+- **Built:** a "New folder" row at the end of the Move to folder list. Type a name and the
+  chat moves straight into the new folder, in the project on screen. A name the project
+  already has, in any capitals, reuses that folder. Undo puts the chat back and removes the
+  new folder while it's still empty. The Session Folders extension shows it at once, with no
+  change to the extension. Renaming and deleting folders stay in Kiro.
+
 ### Now → next
 - **Now:** viewing, per-workspace approvals, moving chats and phone alerts work on the
   home Wi-Fi, on the phone's hotspot and, through the quick tunnel, from any network.
