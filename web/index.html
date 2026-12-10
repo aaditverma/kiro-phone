@@ -67,11 +67,27 @@
   <button id="toast-undo" class="toast-undo">Undo</button>
 </div>
 
-<!-- always-on footer: approvals toggle + disconnect -->
+<!-- send a message to the open chat (Prompting on); sits just above the footer -->
+<section id="composer" class="composer" hidden aria-label="Send a message to this chat">
+  <div id="compose-box" class="compose-box">
+    <textarea id="compose-text" class="compose-text" rows="2" maxlength="4000" placeholder="Message this chat on your Mac" aria-label="Message"></textarea>
+    <button id="compose-send" class="compose-send" disabled>Send</button>
+  </div>
+  <div id="compose-hint" class="compose-hint" aria-live="polite"></div>
+  <div id="compose-note" class="compose-note" hidden>
+    <div id="compose-note-main" class="cn-main"></div>
+    <div id="compose-note-sub" class="cn-sub"></div>
+    <div id="compose-note-cmd" class="cn-cmd mono" hidden></div>
+  </div>
+</section>
+
+<!-- always-on footer: approvals + prompting toggles, disconnect -->
 <footer id="footer" class="off">
   <span id="appr-dot" class="appr-dot"></span>
   <span id="appr-label" class="appr-label">Approvals</span>
   <button id="appr-switch" class="switch" role="switch" aria-checked="false" title="Approvals on/off"><span class="knob"></span></button>
+  <span id="pr-label" class="appr-label pr-label">Prompting</span>
+  <button id="pr-switch" class="switch pr" role="switch" aria-checked="false" title="Prompting on/off" disabled><span class="knob"></span></button>
   <button id="disconnect" class="disconnect">Disconnect</button>
 </footer>
 

@@ -158,12 +158,26 @@ they were noted. "Now → next" at the bottom is where things stand.
   prompt ran still came to the phone's approval sheet. A busy chat, or one open in another Kiro
   window, refuses the prompt cleanly. The phone shows the prompt; Agent Focus doesn't.
 - **Decided:** prompting only in existing chats that a Kiro window has open, with its own switch
-  that works like Approvals. Send is greyed out while a chat is working. 10 a day.
+  that works like Approvals. Send is greyed out while a chat is working. 10 a day (raised to
+  25 once it was built).
 - Write-up with every command and output: `docs/PROMPTING_RESEARCH.md`.
 
+### Phase 20: Sending prompts from the phone (10 Dec)
+- **Built:** a message box under an open chat. It sends your text into that chat on the Mac.
+  Send is greyed out while the chat is working, so nothing waits in a queue.
+- A second footer switch, Prompting, works like Approvals: enabled per workspace from the Mac
+  with `prompting enable <name>` for a week by default, switched on and off from the phone,
+  greyed out where it isn't enabled, and off whenever Approvals is off or the server restarts.
+  The main workspace needs enabling too.
+- A small Kiro extension, the bridge, runs in each Kiro window. It talks only to the server on
+  the Mac and hands the message to the window that has the chat open. Other windows refuse
+  cleanly.
+- Notes take the box's place where it can't send: not enabled, Approvals off, the chat not open
+  on the Mac, or the day's 25 used. Messages sent this way show "from your phone".
+
 ### Now → next
-- **Now:** viewing, per-workspace approvals, moving chats and phone alerts work on the home
-  Wi-Fi, on the phone's hotspot and, through the quick tunnel, from any network. Making folders
-  is built and goes live at the next server restart.
-- **Next:** sending prompts from the phone (phase 19's plan).
-- **Later:** accepting Kiro's file-change reviews from the phone, and styling.
+- **Now:** viewing, per-workspace approvals, moving chats, making folders, phone alerts and
+  sending prompts work on the home Wi-Fi, on the phone's hotspot and, through the quick
+  tunnel, from any network.
+- **Next:** accepting Kiro's file-change reviews from the phone.
+- **Later:** new chats from the phone, a Stop button if Kiro adds one, and styling.

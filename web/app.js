@@ -25,6 +25,13 @@ var lastPendingKey = "";
 var moveChat = null;   // the chat whose "move to folder" sheet is open
 var toastTimer = null;
 
+var promptOnKeys = [];    // projects whose Prompting switch is on
+var promptableKeys = [];  // projects enabled for prompting on the Mac (not lapsed)
+var drafts = {};          // chat id -> what you've typed in its message box
+var sending = false;      // a message is on its way to the Mac
+var composeError = "";    // why the last Send didn't go (shown under the box)
+var lastSend = null;      // the open chat's send state from the server
+
 var projectKey = loadProjectKey();
 var projectName = "";
 var projects = [];
@@ -484,15 +491,77 @@ function detailStatus(d) {
   return { cls: "", text: "Idle · last active " + d.ago };
 }
 
+// ---- the message box (Prompting) ----
+
+function setComposing(on) {
+  if (document.body) document.body.className = on ? "composing" : "";
+}
+
+function renderComposer(s) {
+  var box = el("composer");
+  if (openId === null || !s || s.show === "none" || !s.show) {
+    box.hidden = true; setComposing(false); return;
+  }
+  lastSend = s;
+  box.hidden = false; setComposing(true);
+  var note = s.show === "note";
+  el("compose-note").hidden = !note;
+  el("compose-box").hidden = note;
+  el("compose-hint").hidden = note;
+  if (note) {
+    el("compose-note-main").textContent = s.note || "";
+    el("compose-note-sub").textContent = s.sub || "";
+    el("compose-note-cmd").hidden = !s.cmd;
+    el("compose-note-cmd").textContent = s.cmd || "";
+    return;
+  }
+  var hint = el("compose-hint");
+  if (sending) { hint.className = "compose-hint"; hint.textContent = "Sending to the Mac\u2026"; }
+  else if (composeError) { hint.className = "compose-hint error"; hint.textContent = composeError; }
+  else { hint.className = "compose-hint" + (s.can ? "" : " busy"); hint.textContent = s.hint || ""; }
+  updateSendButton();
+}
+
+function updateSendButton() {
+  var b = el("compose-send");
+  var typed = (el("compose-text").value || "").trim().length > 0;
+  b.disabled = sending || !lastSend || !lastSend.can || !typed;
+  b.textContent = sending ? "\u2026" : "Send";
+}
+
+function sendMessage() {
+  if (openId === null || sending || !lastSend || !lastSend.can) return;
+  var id = openId;
+  var msg = (el("compose-text").value || "").trim();
+  if (!msg) return;
+  sending = true; composeError = "";
+  renderComposer(lastSend);
+  post("/api/prompt", { chatId: id, text: msg }).then(function () {
+    sending = false;
+    drafts[id] = "";
+    if (openId === id) el("compose-text").value = "";
+    showToast("Sent to the chat on your Mac");
+    if (openId === id) { lastSend = Object.assign({}, lastSend, { can: false, hint: "Kiro is working. Send unlocks when it's done." }); renderComposer(lastSend); }
+    pollDetail(); pollState();
+  }).catch(function (e) {
+    sending = false;
+    composeError = (e && e.message && e.message.length > 3) ? e.message : "Couldn't send it. Try again.";
+    if (openId === id) renderComposer(lastSend);
+    pollDetail();
+  });
+}
+
 function renderDetail(d) {
   el("heading").textContent = d.title;
   var st = detailStatus(d);
   el("sub").className = "sub " + st.cls;
   el("sub").textContent = st.text;
+  renderComposer(d.send);
 
   var items = d.timeline || [];
   var last = items.length ? items[items.length - 1] : null;
-  var sig = d.id + "|" + items.length + "|" + (last ? last.who + last.text.length : "");
+  var phones = items.filter(function (it) { return it.phone; }).length;
+  var sig = d.id + "|" + items.length + "|" + (last ? last.who + last.text.length : "") + "|" + phones;
   var firstForChat = renderDetail.curId !== d.id;
   if (!firstForChat && sig === renderDetail.sig) return;
 
@@ -504,7 +573,13 @@ function renderDetail(d) {
     var m = text("div", "msg " + it.who);
     if (it.who === "you" || it.who === "kiro") {
       var meta = text("div", "meta");
-      meta.appendChild(text("span", null, it.who === "you" ? "You" : "Kiro"));
+      if (it.who === "you" && it.phone) {
+        var who = text("span", null, "You \u00B7 ");
+        who.appendChild(text("span", "phone", "from your phone"));
+        meta.appendChild(who);
+      } else {
+        meta.appendChild(text("span", null, it.who === "you" ? "You" : "Kiro"));
+      }
       meta.appendChild(text("span", null, it.ago || ""));
       m.appendChild(meta);
       m.appendChild(messageBody(it));
@@ -525,9 +600,13 @@ function pollDetail() {
 }
 
 function openDetail(id) {
+  if (openId !== null) drafts[openId] = el("compose-text").value || "";
   openId = id;
   expandedIds = new Set();
   renderDetail.curId = null;
+  composeError = ""; lastSend = null;
+  el("compose-text").value = drafts[id] || "";
+  el("composer").hidden = true; setComposing(false);
   el("chips").hidden = true;
   el("list").hidden = true;
   el("detail").hidden = false;
@@ -539,8 +618,11 @@ function openDetail(id) {
 }
 
 function closeDetail() {
+  if (openId !== null) drafts[openId] = el("compose-text").value || "";
   openId = null;
   tucked = false;
+  composeError = ""; lastSend = null;
+  el("composer").hidden = true; setComposing(false);
   el("detail").hidden = true;
   el("list").hidden = false;
   el("chips").hidden = false;
@@ -672,6 +754,17 @@ function renderFooter() {
   sw.disabled = !can;
   sw.setAttribute("aria-checked", on ? "true" : "false");
   sw.title = can ? "Approvals on/off" : "This project is view only";
+  // Prompting: only where it's enabled on the Mac and Approvals is on
+  var key = currentKey();
+  var prOn = !!key && promptOnKeys.indexOf(key) >= 0;
+  var prCan = !!key && promptableKeys.indexOf(key) >= 0 && on;
+  var ps = el("pr-switch");
+  ps.className = "switch pr" + (prOn ? " on" : "");
+  ps.disabled = !prCan && !prOn;
+  ps.setAttribute("aria-checked", prOn ? "true" : "false");
+  ps.title = prCan || prOn ? "Prompting on/off" : (promptableKeys.indexOf(key) < 0
+    ? "Enable prompting on the Mac: prompting enable <name>" : "Switch Approvals on first");
+  el("pr-label").className = "appr-label pr-label" + (prCan || prOn ? "" : " faint");
 }
 
 function renderSheet() {
@@ -697,6 +790,8 @@ function applyState(st, fromList) {
   var was = onKeys.slice().sort().join(",");
   onKeys = (st && st.on) || [];
   pending = (st && st.pending) || [];
+  promptOnKeys = (st && st.promptOn) || [];
+  promptableKeys = (st && st.promptable) || [];
   renderFooter();
   renderSheet();
   if (onKeys.slice().sort().join(",") !== was) renderDrawer();  // keep the drawer's On/Off tags current
@@ -735,6 +830,23 @@ el("appr-switch").onclick = function () {
     renderFooter(); renderDrawer(); pollState();
   }).catch(function () { pollState(); });
 };
+el("pr-switch").onclick = function () {
+  var key = currentKey();
+  if (!key) return;
+  var prOn = promptOnKeys.indexOf(key) >= 0;
+  if (!prOn && (promptableKeys.indexOf(key) < 0 || !isOn(key))) return;   // greyed out: nothing to do
+  post("/api/prompting", { project: key, on: !prOn }).then(function (r) {
+    promptOnKeys = promptOnKeys.filter(function (k) { return k !== key; });
+    if (r.on) promptOnKeys.push(key);
+    renderFooter(); pollState(); if (openId !== null) pollDetail();
+  }).catch(function () { pollState(); });
+};
+el("compose-text").addEventListener("input", function () {
+  if (openId !== null) drafts[openId] = el("compose-text").value || "";
+  if (composeError) { composeError = ""; renderComposer(lastSend); }
+  updateSendButton();
+});
+el("compose-send").onclick = sendMessage;
 el("disconnect").onclick = function () {
   // Log out: the server drops the unlock cookie; reloading lands on the key
   // screen when off-network, or just reopens the app at home. Approvals are

@@ -86,6 +86,27 @@ launchctl bootout gui/$(id -u)/com.kiro.phone.server; sleep 2
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kiro.phone.server.plist
 ```
 
+**9. Optional: send prompts from the phone.** A message box under an open chat sends your text
+into that chat on the Mac, as if you had typed it there. It works only in chats a Kiro window has
+open, only while the chat isn't working, and only where the workspace's approvals are on, so its
+commands still come to your phone. 25 a day. First install the small Kiro extension that hands the
+message to Kiro:
+
+```bash
+cd ~/kiro-phone && python3 extension/build.py && kiro --install-extension ~/kiro-phone/extension/kiro-phone-bridge-0.1.0.vsix
+```
+
+**(you)** Then reload each Kiro window when no chat in it is working: Cmd+Shift+P →
+"Developer: Reload Window". Enable a workspace for prompting (7 days unless you say otherwise, at
+most 30; every workspace needs this, the main one too), then switch Prompting on from the phone's
+footer, next to Approvals:
+
+```bash
+~/kiro-phone/prompting enable <name> [--days N]
+~/kiro-phone/prompting disable <name>
+~/kiro-phone/prompting status
+```
+
 ## Away from home
 
 For when the phone and the Mac are on different networks, for example the Mac at home and you on
@@ -138,8 +159,8 @@ key screen adds the hyphens as you type.
 - **ngrok:** run `~/kiro-phone/remote/start.sh`. It needs the `ngrok` program, and
   `ngrok config add-authtoken <token>` once.
 
-Never open port 8787 to the internet itself. Keep `token`, `mac-key`, `notify.json`, `server.log`
-and `cloudflare-token` private. Git ignores them.
+Never open port 8787 to the internet itself. Keep `token`, `mac-key`, `ext-key`, `notify.json`,
+`server.log` and `cloudflare-token` private. Git ignores them.
 
 ## Stop, remove, test
 
@@ -147,5 +168,6 @@ and `cloudflare-token` private. Git ignores them.
 # stop the server and the tunnel, and remove their login items (the server puts the Kiro rules back)
 for n in server tunnel; do launchctl bootout gui/$(id -u)/com.kiro.phone.$n; rm -f ~/Library/LaunchAgents/com.kiro.phone.$n.plist; done
 rm ~/.kiro/hooks/kiro-phone-gate.json    # remove the hook, after stopping
+kiro --uninstall-extension local.kiro-phone-bridge    # remove the prompting extension, then reload Kiro's windows
 python3 ~/kiro-phone/tests/run_all.py    # tests; the .js ones need Node.js
 ```

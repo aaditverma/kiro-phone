@@ -122,6 +122,25 @@ TUNNEL_STATUS = (os.environ.get("KIRO_PHONE_TUNNEL_STATUS")
 TUNNEL_FILE = os.environ.get("KIRO_PHONE_TUNNEL_FILE") or os.path.join(_TEST_DIR or ROOT, "tunnel.json")
 TUNNEL_POLL = float(os.environ.get("KIRO_PHONE_TUNNEL_POLL", "15"))    # seconds between checks
 TUNNEL_WAIT = float(os.environ.get("KIRO_PHONE_TUNNEL_WAIT", "180"))   # wait this long for a new address to answer
+# Sending a prompt from the phone. A workspace can send only while it is enabled for
+# prompting from the Mac (`prompting enable <name>`, 7 days by default, lapses like
+# `approvals enable`) AND its Prompting switch is on (the phone's second footer switch)
+# AND its approvals are on, so the commands a phone prompt runs still come to the phone.
+# The prompt goes into an existing chat that a Kiro window has open: the "Kiro Phone
+# bridge" extension in each window asks this server for work (/ext/*, this Mac only, with
+# its own key) and hands the prompt to Kiro's sessions.sendPrompt. Nothing is queued:
+# while the chat is working, the phone's Send is greyed out.
+PROMPT_ENABLED_FILE = os.environ.get("KIRO_PHONE_PROMPT_ENABLED") or os.path.join(_TEST_DIR or ROOT, "prompting.json")
+PROMPT_COUNT_FILE = os.environ.get("KIRO_PHONE_PROMPT_COUNT") or os.path.join(_TEST_DIR or ROOT, "prompt-count.json")
+PROMPT_SENT_FILE = os.environ.get("KIRO_PHONE_PROMPT_SENT") or os.path.join(_TEST_DIR or ROOT, "prompts-sent.json")
+EXTKEY_FILE = os.environ.get("KIRO_PHONE_EXTKEY") or os.path.join(_TEST_DIR or ROOT, "ext-key")
+LEASES = os.environ.get("KIRO_PHONE_LEASES") or (
+    os.path.join(_TEST_DIR, "session-leases") if _TEST_DIR else os.path.join(HOME, ".kiro", "session-leases"))
+PROMPT_DAILY = int(os.environ.get("KIRO_PHONE_PROMPT_DAILY", "25"))       # prompts a day, all workspaces together
+PROMPT_MAX_CHARS = 4000
+PROMPT_WAIT = float(os.environ.get("KIRO_PHONE_PROMPT_WAIT", "15"))       # seconds for a window to take a prompt
+PROMPT_OFFER = float(os.environ.get("KIRO_PHONE_PROMPT_OFFER", "5"))      # one window's turn before the next
+BRIDGE_FRESH = float(os.environ.get("KIRO_PHONE_BRIDGE_FRESH", "8"))      # a bridge seen this recently is running
 HOOK_DIR = os.path.join(HOME, ".kiro", "hooks")
 HOOK_FILE = os.path.join(HOOK_DIR, "kiro-phone-gate.json")
 NO_HOOK = os.environ.get("KIRO_PHONE_NO_HOOK") == "1"
@@ -341,6 +360,9 @@ def projects_list():
             "arming": k in arming,
             "left": left_label(k) if enabled else None,
             "until": (e["until"] if (e and enabled and not is_main(k)) else None),
+            "promptable": prompt_enabled_path(k) is not None,
+            "promptOn": k in STATE.prompt_on,
+            "promptLeftDays": prompt_left_label(k),
             "sort": g["sort"],
         })
     out.sort(key=lambda p: (0 if is_main(p["key"]) else (1 if p["approvable"] else 2), -p["sort"]))
@@ -677,12 +699,14 @@ def chat_detail(chat_id):
         mtime = os.path.getmtime(target["messages"])
     except OSError:
         mtime = 0.0
+    sent = sent_times(target["id"])   # when prompts from the phone went into this chat
     cached = _detail_cache.get(chat_id)
-    if cached and cached[0] == mtime:
+    if cached and cached[0] == (mtime, len(sent)):
         return cached[1]
     lines = all_lines(target["messages"])
     label, state, _, activity, last_ts = summarise(lines)
     timeline = []
+    si = 0
     for line in lines:
         try:
             row = json.loads(line)
@@ -694,6 +718,15 @@ def chat_detail(chat_id):
         item = None
         if t == "user":
             item = {"who": "you", "text": mask_ml(p.get("content"))}
+            # The first message within a minute after a phone prompt went in is that prompt.
+            when = parse_ts(ts)
+            if when is not None and si < len(sent):
+                w = when.timestamp()
+                while si < len(sent) and w - sent[si] > 60:
+                    si += 1
+                if si < len(sent) and w >= sent[si] - 3:
+                    item["phone"] = True
+                    si += 1
         elif t == "assistant" and p.get("operationType") == "Say":
             item = {"who": "kiro", "text": mask_ml(p.get("content"))}
         elif t == "tool_call":
@@ -718,7 +751,7 @@ def chat_detail(chat_id):
         "project": target["projKey"],
         "projectName": project_name(target["projPath"]) if target["projPath"] else "No workspace",
     }
-    _detail_cache[chat_id] = (mtime, detail)
+    _detail_cache[chat_id] = ((mtime, len(sent)), detail)
     return detail
 
 
@@ -748,6 +781,11 @@ class _State:
         self.created_dirs = set()   # rules folders this server had to create (removed when off)
         self.recent_off = {}    # key -> when its approvals were last switched off
         self.caffeinate = None  # the keep-awake process while any approvals are on
+        # prompting from the phone
+        self.prompt_enabled = {}   # key -> {"path", "name", "until"}: enabled from the Mac
+        self.prompt_on = set()     # keys whose Prompting switch is on (always empty at start)
+        self.jobs = {}             # id -> one prompt being handed to a Kiro window
+        self.bridges = {}          # window id -> {"seen", "folders", "ok"}: the bridge in each Kiro window
 
 STATE = _State()
 # A command reaching the gate just after its workspace was switched off goes to a
@@ -992,6 +1030,7 @@ def _turn_off_locked(key):
             p["decision"] = "ask"
             p["event"].set()
             STATE.pending.pop(pid, None)
+    _prompting_off_locked(key, "Approvals were switched off, so Prompting is off too.")
 
 
 def set_project_approvals(key, on):
@@ -1072,7 +1111,8 @@ def disable_workspace(target, cwd):
 
 
 def expire_check():
-    """Lapse every enable whose week (or --days) is up: approvals off, rules back."""
+    """Lapse every enable whose week (or --days) is up: approvals off, rules back.
+    Prompting enables lapse the same way: Prompting off."""
     now = time.time()
     with STATE.lock:
         gone = [k for k, e in STATE.enabled.items() if e["until"] <= now]
@@ -1083,6 +1123,12 @@ def expire_check():
         if gone:
             save_enabled()
             _keep_awake()
+        pgone = [k for k, e in STATE.prompt_enabled.items() if e["until"] <= now]
+        for k in pgone:
+            STATE.prompt_enabled.pop(k, None)
+            _prompting_off_locked(k, "Prompting lapsed for this workspace.")
+        if pgone:
+            save_prompt_enabled()
     return gone
 
 
@@ -1105,6 +1151,369 @@ def mac_status():
                          "arming": k in STATE.arming})
     return {"workspaces": rows, "access_key": access_key_status(), "alerts": bool(ntfy_topic()),
             "tunnel": TUNNEL["url"] or None}
+
+
+# ---------------------------------------------------------------------------
+# prompting from the phone
+#
+# The same shape as approvals: `prompting enable <name>` on the Mac lets a workspace
+# send prompts for 7 days (at most 30), then it lapses; the phone's Prompting switch
+# turns it on and off but can never enable or extend it. Prompting also needs the
+# workspace's approvals on, and goes off with them. A server restart starts it off.
+# The main workspace gets no exception: it needs `prompting enable` like any other.
+# ---------------------------------------------------------------------------
+
+def load_prompt_enabled():
+    try:
+        d = json.load(open(PROMPT_ENABLED_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for k, v in ((d or {}).get("workspaces") or {}).items():
+        if (isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("path"), str)
+                and isinstance(v.get("until"), (int, float))):
+            out[k] = {"path": v["path"], "name": v.get("name") or project_name(v["path"]), "until": float(v["until"])}
+    return out
+
+
+def save_prompt_enabled():
+    with STATE.lock:
+        _atomic_write(PROMPT_ENABLED_FILE, json.dumps({"workspaces": STATE.prompt_enabled}, indent=2) + "\n")
+
+
+def prompt_enabled_path(key):
+    """The exact path of a workspace enabled for prompting right now, or None."""
+    with STATE.lock:
+        e = STATE.prompt_enabled.get(key)
+        return e["path"] if (e and e["until"] > time.time()) else None
+
+
+def prompt_left_label(key):
+    with STATE.lock:
+        e = STATE.prompt_enabled.get(key)
+    secs = (e["until"] - time.time()) if e else 0
+    if secs <= 0:
+        return None
+    if secs > 86400:
+        n = int(math.ceil(secs / 86400))
+        return f"{n} days left" if n != 1 else "1 day left"
+    if secs > 3600:
+        return f"{int(math.ceil(secs / 3600))} hours left"
+    return "under an hour left"
+
+
+def _prompting_off_locked(key, why):
+    """Prompting off for one workspace (caller holds STATE.lock), and any prompt still
+    being handed to a window for it is called off."""
+    STATE.prompt_on.discard(key)
+    for j in STATE.jobs.values():
+        if j["project"] == key and j["state"] == "offering":
+            j["state"], j["error"] = "failed", why
+            j["event"].set()
+
+
+def enable_prompting(target, cwd, days=None):
+    """Mac only. Let a workspace send prompts from the phone for `days` days (default 7).
+    It switches nothing on: the phone does that, on the workspace's screen."""
+    key, path = resolve_workspace(target, cwd)
+    name = project_name(path)
+    if key == "(none)":
+        raise ValueError("Chats with no workspace can't send prompts.")
+    try:
+        days = DEFAULT_DAYS if days in (None, "") else float(days)
+    except (TypeError, ValueError):
+        raise ValueError("--days must be a number.")
+    if not (0 < days <= MAX_DAYS):
+        raise ValueError(f"--days must be more than 0 and at most {MAX_DAYS}.")
+    until = time.time() + days * 86400
+    with STATE.lock:
+        STATE.prompt_enabled[key] = {"path": path, "name": name, "until": until}
+        save_prompt_enabled()
+        now_on = key in STATE.prompt_on
+    when = datetime.fromtimestamp(until).strftime("%a %d %b, %H:%M")
+    msg = f"{name} can send prompts from the phone until {when}."
+    if now_on:
+        msg += " Its Prompting switch is on."
+    else:
+        msg += f" Switch Prompting on from the phone, on {name}'s screen (its approvals must be on too)."
+    if enabled_path(key) is None:
+        msg += f"\nIts approvals aren't enabled, and Prompting needs them: run  approvals enable {name}"
+    return {"key": key, "name": name, "until": until, "message": msg}
+
+
+def disable_prompting(target, cwd):
+    """Mac only. End a workspace's prompting enable early (switches Prompting off)."""
+    key, path = resolve_workspace(target, cwd)
+    name = project_name(path)
+    with STATE.lock:
+        was = STATE.prompt_enabled.pop(key, None)
+        if was:
+            save_prompt_enabled()
+        was_on = key in STATE.prompt_on
+        _prompting_off_locked(key, "Prompting was turned off on the Mac.")
+    if not was:
+        return {"key": key, "name": name, "message": f"{name} wasn't enabled for prompting. Nothing to change."}
+    return {"key": key, "name": name, "message": f"{name} can no longer send prompts from the phone"
+            + (". Its Prompting switch was on; it's off now." if was_on else ".")}
+
+
+def set_prompting(key, on):
+    """The phone's Prompting switch. On only while the workspace is enabled for prompting
+    and its approvals are on. Returns whether it's on after."""
+    with STATE.lock:
+        if on:
+            if prompt_enabled_path(key) is not None and key in active_keys():
+                STATE.prompt_on.add(key)
+        else:
+            _prompting_off_locked(key, "Prompting was switched off.")
+        return key in STATE.prompt_on
+
+
+def _today():
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def prompts_used_today():
+    try:
+        d = json.load(open(PROMPT_COUNT_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(d, dict) or d.get("date") != _today():
+        return 0
+    try:
+        return max(0, int(d.get("count") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _count_prompt():
+    _atomic_write(PROMPT_COUNT_FILE, json.dumps({"date": _today(), "count": prompts_used_today() + 1}) + "\n")
+
+
+def prompting_status():
+    used = prompts_used_today()
+    with STATE.lock:
+        rows = [{"name": e["name"], "path": e["path"], "left": prompt_left_label(k) or "lapsed",
+                 "until": e["until"], "on": k in STATE.prompt_on,
+                 "approvals": enabled_path(k) is not None, "approvalsOn": k in active_keys()}
+                for k, e in sorted(STATE.prompt_enabled.items(), key=lambda kv: kv[1]["until"])]
+    return {"workspaces": rows, "used": used, "daily": PROMPT_DAILY, "bridges": len(live_bridges())}
+
+
+def lease_alive(chat_id):
+    """Whether a Kiro window has this chat open right now: Kiro keeps a lease file per
+    open chat, naming the process that runs it."""
+    b = _norm_sid(chat_id)
+    for name in ("sess_" + b, b):
+        try:
+            d = json.load(open(os.path.join(LEASES, name + ".lease"), encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = d.get("pid") if isinstance(d, dict) else None
+        if not isinstance(pid, int) or pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+    return False
+
+
+def live_bridges():
+    now = time.time()
+    with STATE.lock:
+        return {w: b for w, b in STATE.bridges.items() if now - b["seen"] <= BRIDGE_FRESH and b.get("ok")}
+
+
+def _chat_busy(c):
+    if c.get("status") == "in_progress":
+        return True
+    with STATE.lock:
+        for p in STATE.pending.values():
+            if find_chat(p.get("session_id", ""), [c]):
+                return True
+        return any(j["chat"] == c["id"] and j["state"] == "offering" for j in STATE.jobs.values())
+
+
+def send_state(c):
+    """What the phone shows under an open chat: a note in the box's place
+    ({"show": "note", "note"}), the box ({"show": "box", "can", "hint"}), and the
+    prompts left today."""
+    left = max(0, PROMPT_DAILY - prompts_used_today())
+    key = c["projKey"]
+    name = project_name(c["projPath"]) if c["projPath"] else "this chat"
+    base = {"left": left, "daily": PROMPT_DAILY}
+    with STATE.lock:
+        appr_on = key in active_keys()
+        prompt_on = key in STATE.prompt_on
+    if not c["projPath"]:
+        return dict(base, show="none")
+    if prompt_enabled_path(key) is None:
+        return dict(base, show="note", note=f"Prompting isn't enabled for {name}.",
+                    sub="Enable it on the Mac:", cmd=f"prompting enable {name}")
+    if not appr_on:
+        return dict(base, show="note", note=f"Approvals are off for {name}.", sub="Switch them on to send from here.")
+    if not prompt_on:
+        return dict(base, show="note", note=f"Prompting is off for {name}.", sub="Switch it on below to send from here.")
+    if left <= 0:
+        return dict(base, show="note", note=f"{PROMPT_DAILY} of {PROMPT_DAILY} used today.",
+                    sub="Sending opens again tomorrow.")
+    if not lease_alive(c["id"]):
+        return dict(base, show="note", note="Open this chat on your Mac to send to it.",
+                    sub="Only chats open in a Kiro window can take a message.")
+    if not live_bridges():
+        return dict(base, show="note", note="Kiro Phone bridge isn't running in Kiro.",
+                    sub="Reload a Kiro window on the Mac (Developer: Reload Window).")
+    if _chat_busy(c):
+        return dict(base, show="box", can=False, hint="Kiro is working. Send unlocks when it's done.")
+    return dict(base, show="box", can=True, hint=f"Goes into this chat on your Mac · {left} of {PROMPT_DAILY} left today")
+
+
+def _record_sent(chat_id):
+    try:
+        d = json.load(open(PROMPT_SENT_FILE, encoding="utf-8"))
+        items = d.get("sent") if isinstance(d, dict) else None
+        items = items if isinstance(items, list) else []
+    except (OSError, ValueError):
+        items = []
+    items.append({"chat": chat_id, "t": time.time()})
+    _atomic_write(PROMPT_SENT_FILE, json.dumps({"sent": items[-300:]}) + "\n")
+
+
+def sent_times(chat_id):
+    """When prompts from the phone went into this chat (so its view can label them)."""
+    try:
+        d = json.load(open(PROMPT_SENT_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = d.get("sent") if isinstance(d, dict) else None
+    return sorted(float(i["t"]) for i in (items or [])
+                  if isinstance(i, dict) and i.get("chat") == chat_id and isinstance(i.get("t"), (int, float)))
+
+
+def send_prompt(chat_id, text):
+    """The phone's Send: check everything, then wait (at most PROMPT_WAIT) for the Kiro
+    window that has the chat open to take it. Returns {"ok": True, "left"} or raises
+    ValueError with what to show on the phone."""
+    text = (text if isinstance(text, str) else "").strip()
+    if not text:
+        raise ValueError("Type a message first.")
+    if len(text) > PROMPT_MAX_CHARS:
+        raise ValueError(f"That's {len(text):,} characters; {PROMPT_MAX_CHARS:,} at most.")
+    c = next((x for x in all_chats() if x["id"] == chat_id), None)
+    if c is None:
+        raise ValueError("That chat isn't on this Mac.")
+    st = send_state(c)
+    if st["show"] != "box":
+        raise ValueError(st.get("note") or "This chat can't take a message from the phone.")
+    if not st["can"]:
+        raise ValueError(st["hint"])
+    jid = secrets.token_hex(6)
+    job = {"id": jid, "chat": c["id"], "project": c["projKey"], "path": c["projPath"], "text": text,
+           "tried": set(), "offered_to": None, "offered_at": 0.0, "state": "offering", "error": None,
+           "created": time.time(), "event": threading.Event()}
+    with STATE.lock:
+        STATE.jobs[jid] = job
+    job["event"].wait(PROMPT_WAIT)
+    with STATE.lock:
+        if job["state"] == "offering":
+            job["state"] = "failed"
+            job["error"] = "Couldn't reach Kiro on the Mac. Is this chat open in a Kiro window?"
+        state, error = job["state"], job["error"]
+        if state == "failed":
+            STATE.jobs.pop(jid, None)
+    if state == "failed":
+        raise ValueError(error)
+    return {"ok": True, "left": max(0, PROMPT_DAILY - prompts_used_today())}
+
+
+def _norm_dir(p):
+    return os.path.realpath(p).lower().rstrip("/") if p else ""
+
+
+def ext_next(window, folders, ok):
+    """A bridge asking for work. It gets at most one prompt, and only if no other window
+    is trying it right now. Windows whose folder holds the chat's workspace go first."""
+    now = time.time()
+    folders = [f for f in (folders or []) if isinstance(f, str)][:20]
+    with STATE.lock:
+        STATE.bridges[window] = {"seen": now, "folders": [_norm_dir(f) for f in folders], "ok": bool(ok)}
+        if not ok:
+            return None
+        live = {w: b for w, b in STATE.bridges.items() if now - b["seen"] <= BRIDGE_FRESH and b.get("ok")}
+        for j in sorted(STATE.jobs.values(), key=lambda x: x["created"]):
+            if j["state"] != "offering":
+                continue
+            if j["offered_to"] and now - j["offered_at"] > PROMPT_OFFER:
+                j["tried"].add(j["offered_to"])       # that window never answered: next one
+                j["offered_to"] = None
+            if j["offered_to"] or window in j["tried"]:
+                continue
+            ws = _norm_dir(j["path"])
+            def holds(b):
+                return any(ws == f or ws.startswith(f + "/") for f in b["folders"] if f)
+            first = [w for w, b in live.items() if w not in j["tried"] and holds(b)]
+            if first and window not in first:
+                continue
+            j["offered_to"], j["offered_at"] = window, now
+            return {"id": j["id"], "chatId": j["chat"], "text": j["text"]}
+    return None
+
+
+def ext_result(window, jid, outcome, reason=""):
+    """A bridge reporting what Kiro did with a prompt it was given."""
+    reason = mask(reason or "", 300)
+    with STATE.lock:
+        j = STATE.jobs.get(jid)
+        if not j:
+            return False
+        if outcome == "accepted" and j["state"] == "offering":
+            j["state"] = "accepted"
+            _count_prompt()
+            _record_sent(j["chat"])
+            j["event"].set()
+        elif outcome == "refused" and j["state"] == "offering":
+            if "in-flight" in reason or "in flight" in reason:
+                j["state"], j["error"] = "failed", "Kiro started working. Try again when it's done."
+                j["event"].set()
+            else:
+                j["tried"].add(window)
+                j["offered_to"] = None
+                now = time.time()
+                live = [w for w, b in STATE.bridges.items() if now - b["seen"] <= BRIDGE_FRESH and b.get("ok")]
+                if all(w in j["tried"] for w in live):
+                    j["state"] = "failed"
+                    j["error"] = "None of the Kiro windows on the Mac has this chat open. Open it there."
+                    j["event"].set()
+        elif outcome in ("done", "failed"):
+            j["state"] = "done" if outcome == "done" else "error"
+            STATE.jobs.pop(jid, None)
+        # tidy: finished prompts older than an hour
+        for k, x in list(STATE.jobs.items()):
+            if x["state"] != "offering" and time.time() - x["created"] > 3600:
+                STATE.jobs.pop(k, None)
+        return True
+
+
+def ensure_ext_key():
+    """The bridge's key (0600): a third secret, read only by the Kiro extension on this Mac."""
+    try:
+        k = open(EXTKEY_FILE).read().strip()
+        if k:
+            return k
+    except OSError:
+        pass
+    k = secrets.token_hex(24)
+    old = os.umask(0o077)
+    try:
+        with open(EXTKEY_FILE, "w") as fh:
+            fh.write(k + "\n")
+    finally:
+        os.umask(old)
+    return k
 
 
 def decide(pid, decision):
@@ -1202,7 +1611,12 @@ def state_json(chats=None):
         cid, title = resolve_chat(v["session_id"], chats)
         pend.append({"id": k, "command": mask(v["command"], 240), "ago": ago(v["created"]),
                      "chatId": cid, "chatTitle": title, "project": v.get("project")})
-    return {"approvals": approvals, "on": on, "arming": arming, "pending": pend}
+    with STATE.lock:
+        prompt_on = sorted(STATE.prompt_on)
+        promptable = sorted(k for k in STATE.prompt_enabled if prompt_enabled_path(k) is not None)
+    return {"approvals": approvals, "on": on, "arming": arming, "pending": pend,
+            "promptOn": prompt_on, "promptable": promptable,
+            "promptLeft": max(0, PROMPT_DAILY - prompts_used_today())}
 
 
 def install_hook():
@@ -1633,6 +2047,7 @@ def ensure_icons():
 
 TOKEN = ""
 MACKEY = ""
+EXTKEY = ""
 
 
 def ensure_mac_key():
@@ -1861,9 +2276,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "state": state_json()}))
         if path == "/api/chat":
             q = parse_qs(urlparse(self.path).query)
-            detail = chat_detail(q.get("id", [""])[0])
+            cid = q.get("id", [""])[0]
+            detail = chat_detail(cid)
             if detail is None:
                 return self._send(404, json.dumps({"error": "not found"}))
+            c = next((x for x in all_chats() if x["id"] == detail["id"]), None)
+            detail = dict(detail, send=send_state(c) if c else {"show": "none"})
             return self._send(200, json.dumps(detail))
         if path == "/api/state":
             return self._send(200, json.dumps(state_json()))
@@ -1897,11 +2315,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 r = generate_access_key()
             elif path == "/mac/notify":
                 r = notify_setup(str(body.get("action") or "on"))
+            elif path == "/mac/prompt/enable":
+                r = enable_prompting(body.get("target"), str(body.get("cwd") or ""), body.get("days"))
+            elif path == "/mac/prompt/disable":
+                r = disable_prompting(body.get("target"), str(body.get("cwd") or ""))
+            elif path == "/mac/prompt/status":
+                r = prompting_status()
             else:
                 return self._send(404, json.dumps({"error": "not found"}))
         except ValueError as e:
             return self._send(400, json.dumps({"error": str(e)}))
         return self._send(200, json.dumps(r))
+
+    def _ext_ok(self):
+        """The Kiro Phone bridge (a Kiro extension on this Mac): its own key, and only
+        from this Mac directly, never through a tunnel."""
+        if self._remote() or self.client_address[0] not in ("127.0.0.1", "::1"):
+            return False
+        auth = self.headers.get("Authorization", "")
+        supplied = auth[7:].strip() if auth.startswith("Bearer ") else ""
+        return bool(supplied) and bool(EXTKEY) and hmac.compare_digest(supplied, EXTKEY)
+
+    def _ext(self, path, body):
+        window = str(body.get("window") or "")[:64]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", window):
+            return self._send(400, json.dumps({"error": "bad window id"}))
+        if path == "/ext/next":
+            folders = body.get("folders") if isinstance(body.get("folders"), list) else []
+            job = ext_next(window, folders, bool(body.get("ok")))
+            return self._send(200, json.dumps({"job": job}))
+        if path == "/ext/result":
+            ok = ext_result(window, str(body.get("id") or ""), str(body.get("outcome") or ""),
+                            str(body.get("reason") or ""))
+            return self._send(200, json.dumps({"ok": ok}))
+        return self._send(404, json.dumps({"error": "not found"}))
 
     def do_POST(self):
         path = urlparse(self.path).path
@@ -1909,6 +2356,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self._mac_ok():
                 return self._send(403, json.dumps({"error": "Mac only"}))
             return self._mac(path, self._read_body())
+        if path.startswith("/ext/"):
+            if not self._ext_ok():
+                return self._send(403, json.dumps({"error": "Mac only"}))
+            return self._ext(path, self._read_body())
         if path == "/api/signin":
             # The sign-in page posts the pasted token here: the one phone request
             # that doesn't need it already. The right token gets the usual 30-day
@@ -1941,6 +2392,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"error": "Reload the app."}))
             on = set_project_approvals(key, bool(body.get("on")))
             return self._send(200, json.dumps({"project": key, "on": on, "approvals": on}))
+        if path == "/api/prompting":
+            key = str(body.get("project") or "")
+            if not key:
+                return self._send(400, json.dumps({"error": "Reload the app."}))
+            on = set_prompting(key, bool(body.get("on")))
+            return self._send(200, json.dumps({"project": key, "on": on}))
+        if path == "/api/prompt":
+            # Sent only from the app's own page (same-origin JSON); the sign-in cookie
+            # is SameSite=Strict, so another site can't post here as the phone.
+            try:
+                r = send_prompt(str(body.get("chatId") or ""), body.get("text"))
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
         if path == "/api/decide":
             ok = decide(str(body.get("id", "")), body.get("decision"))
             return self._send(200, json.dumps({"ok": ok}))
@@ -1992,10 +2457,11 @@ def lan_ip():
 
 
 def main():
-    global TOKEN, MACKEY
+    global TOKEN, MACKEY, EXTKEY
     os.makedirs(WEB, exist_ok=True)
     TOKEN = ensure_token()
     MACKEY = ensure_mac_key()
+    EXTKEY = ensure_ext_key()
     ensure_icons()
 
     # Recover from a crash that left any workspace on allow-everything.
@@ -2006,6 +2472,7 @@ def main():
         pass
     with STATE.lock:
         STATE.enabled = load_enabled()
+        STATE.prompt_enabled = load_prompt_enabled()   # enables survive a restart; every switch starts off
     expire_check()
     threading.Thread(target=_expiry_loop, name="expiry", daemon=True).start()
     threading.Thread(target=_alert_loop, name="alerts", daemon=True).start()
@@ -2031,6 +2498,9 @@ def main():
     print(f"  main workspace: {mw}")
     print(f"  enabled from the Mac: {en}")
     print(f"  phone alerts: {'on' if ntfy_topic() else 'off (set up with: approvals notify)'}")
+    with STATE.lock:
+        pe = ", ".join(f'{e["name"]} ({prompt_left_label(k)})' for k, e in STATE.prompt_enabled.items()) or "none"
+    print(f"  enabled for prompting: {pe}  (Prompting starts OFF)")
     print("  Ctrl+C to stop.")
     try:
         httpd.serve_forever()

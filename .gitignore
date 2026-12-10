@@ -32,3 +32,10 @@ __pycache__/
 .DS_Store
 # Tunnel and login-item logs
 /remote/*.log
+# Prompting from the phone: what's enabled, today's count, when prompts went in, the bridge's key
+/prompting.json
+/prompt-count.json
+/prompts-sent.json
+/ext-key
+# The bridge extension's built package
+/extension/*.vsix

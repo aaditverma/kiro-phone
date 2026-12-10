@@ -1,0 +1,188 @@
+// Checks the phone's Prompting controls with web/app.js loaded headless (a small DOM
+// stub and a fake server; no browser, nothing real is touched): the second footer
+// switch, the message box under an open chat, greyed Send while the chat works, the
+// notes that take the box's place, a Send that goes and one that doesn't, drafts kept
+// per chat, and the "from your phone" label.
+// Run: node tests/prompt_check.js
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+class El {
+  constructor(id, tag) {
+    this.id = id || ""; this.tagName = tag || "div";
+    this.className = ""; this._text = ""; this.hidden = false; this.disabled = false; this.value = "";
+    this.style = {}; this.attrs = {}; this.children = []; this.onclick = null; this.title = ""; this.listeners = {};
+  }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
+  set innerHTML(v) { this._text = ""; this.children = []; }
+  get innerHTML() { return ""; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k]; }
+  appendChild(c) { this.children.push(c); return c; }
+  addEventListener(t, fn) { this.listeners[t] = fn; }
+  fire(t) { if (this.listeners[t]) this.listeners[t]({}); }
+}
+
+const byId = {};
+const document = {
+  hidden: false,
+  body: { scrollHeight: 0, className: "" },
+  getElementById: (id) => byId[id] || (byId[id] = new El(id)),
+  createElement: (t) => new El("", t),
+  createTextNode: (t) => { const e = new El("", "#text"); e.textContent = t; return e; },
+  createDocumentFragment: () => new El("", "#fragment"),
+  addEventListener() {},
+};
+// starting hidden, as in index.html
+byId.composer = new El("composer"); byId.composer.hidden = true;
+const store = { kp_project: "mn" };
+const localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+
+const server = { on: new Set(), promptOn: new Set(), promptable: new Set(["mn"]) };
+const posts = [];
+let sendState = { show: "box", can: true, hint: "Goes into this chat on your Mac \u00B7 7 of 10 left today" };
+let promptReply = { status: 200, body: { ok: true, left: 6 } };
+const timeline = [
+  { id: "1", who: "you", text: "first", ago: "5m ago" },
+  { id: "2", who: "kiro", text: "done", ago: "4m ago" },
+  { id: "3", who: "you", text: "from the phone", ago: "1m ago", phone: true },
+];
+const PROJECTS = [{ key: "mn", name: "main", chats: 2, working: 0, needs: 0, approvable: true, left: "no expiry", until: null }];
+const stateNow = () => ({ approvals: server.on.size > 0, on: Array.from(server.on), arming: [], pending: [],
+                          promptOn: Array.from(server.promptOn), promptable: Array.from(server.promptable), promptLeft: 7 });
+function reply(data, status) {
+  status = status || 200;
+  return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) });
+}
+function fetch(url, opts) {
+  if (opts && opts.method === "POST") {
+    const body = JSON.parse(opts.body || "{}");
+    posts.push({ url, body });
+    if (url === "/api/prompting") {
+      if (body.on && server.promptable.has(body.project) && server.on.has(body.project)) server.promptOn.add(body.project);
+      if (!body.on) server.promptOn.delete(body.project);
+      return reply({ project: body.project, on: server.promptOn.has(body.project) });
+    }
+    if (url === "/api/prompt") return reply(promptReply.body, promptReply.status);
+    return reply({});
+  }
+  if (url === "/api/projects") return reply({ projects: PROJECTS.map((p) => Object.assign({}, p, { on: server.on.has(p.key) })) });
+  if (url.indexOf("/api/chats") === 0) return reply({ chats: [], folders: [], project: { key: "mn", approvable: true, left: "no expiry" }, state: stateNow() });
+  if (url.indexOf("/api/chat?") === 0) {
+    const id = decodeURIComponent(url.split("id=")[1]);
+    return reply({ id, title: "chat " + id, state: "idle", ago: "1m ago", timeline, project: "mn", projectName: "main", send: sendState });
+  }
+  if (url === "/api/state") return reply(stateNow());
+  return Promise.reject(new Error("unexpected " + url));
+}
+
+const ctx = vm.createContext({
+  document, localStorage, fetch, console,
+  window: { scrollTo() {}, innerHeight: 800, scrollY: 0, location: { reload() {} } },
+  setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout,
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "web", "app.js"), "utf8"), ctx, { filename: "app.js" });
+
+const flush = () => new Promise((r) => setTimeout(r, 30));
+const pr = () => byId["pr-switch"];
+const prOn = () => pr().className.indexOf(" on") >= 0;
+const fails = [];
+function check(name, ok, info) {
+  console.log((ok ? "PASS " : "FAIL ") + name + (ok || info == null ? "" : "  [" + info + "]"));
+  if (!ok) fails.push(name);
+}
+function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("input"); }
+
+(async () => {
+  await flush();
+  // 1. approvals off: Prompting greyed out, tapping does nothing
+  check("approvals off: Prompting greyed out", pr().disabled === true && !prOn(), pr().className);
+  check("approvals off: its label faint", byId["pr-label"].className.indexOf("faint") >= 0, byId["pr-label"].className);
+  pr().onclick(); await flush();
+  check("greyed switch: tap sends nothing", posts.length === 0, JSON.stringify(posts));
+
+  // 2. approvals on: Prompting can be switched on
+  server.on.add("mn"); ctx.pollState(); await flush();
+  check("approvals on: Prompting enabled, still off", pr().disabled === false && !prOn(), pr().className);
+  pr().onclick(); await flush();
+  const p1 = posts[posts.length - 1] || {};
+  check("tap switches Prompting on for this workspace", p1.url === "/api/prompting" && p1.body.project === "mn" && p1.body.on === true, JSON.stringify(p1));
+  check("switch shows on", prOn(), pr().className);
+
+  // 3. not enabled on the Mac: greyed out even with approvals on
+  server.promptable.delete("mn"); server.promptOn.delete("mn"); ctx.pollState(); await flush();
+  check("not enabled on the Mac: greyed out", pr().disabled === true, pr().className);
+  server.promptable.add("mn"); server.promptOn.add("mn"); ctx.pollState(); await flush();
+
+  // 4. open a chat: the box, Send off until you type
+  ctx.openDetail("c1"); await flush();
+  check("open chat: the box shows", byId.composer.hidden === false && byId["compose-box"].hidden === false, byId.composer.hidden);
+  check("body marked composing (room for the box)", document.body.className === "composing", document.body.className);
+  check("hint shows today's count", byId["compose-hint"].textContent.indexOf("7 of 10 left today") >= 0, byId["compose-hint"].textContent);
+  check("Send off while the box is empty", byId["compose-send"].disabled === true);
+  type("fix the README");
+  check("typing turns Send on", byId["compose-send"].disabled === false);
+
+  // 5. Send goes: posted, box cleared, toast
+  byId["compose-send"].onclick(); await flush();
+  const p2 = posts[posts.length - 1] || {};
+  check("Send posts the chat and the text", p2.url === "/api/prompt" && p2.body.chatId === "c1" && p2.body.text === "fix the README", JSON.stringify(p2));
+  check("after it goes the box is cleared", byId["compose-text"].value === "", byId["compose-text"].value);
+  check("a toast says it went to the Mac", byId.toast.hidden === false && byId["toast-msg"].textContent.indexOf("Mac") >= 0, byId["toast-msg"].textContent);
+
+  // 6. the chat is working: Send greyed even with text
+  sendState = { show: "box", can: false, hint: "Kiro is working. Send unlocks when it's done." };
+  ctx.pollDetail(); await flush();
+  type("one more thing");
+  check("working: Send greyed with text in the box", byId["compose-send"].disabled === true);
+  check("working: the hint says so", byId["compose-hint"].textContent.indexOf("working") >= 0 && byId["compose-hint"].className.indexOf("busy") >= 0,
+        byId["compose-hint"].className + " " + byId["compose-hint"].textContent);
+  byId["compose-send"].onclick(); await flush();
+  check("working: tapping Send posts nothing", posts.filter((p) => p.url === "/api/prompt").length === 1);
+
+  // 7. a Send the Mac refuses: the reason shows, the draft stays
+  sendState = { show: "box", can: true, hint: "Goes into this chat on your Mac \u00B7 6 of 10 left today" };
+  ctx.pollDetail(); await flush();
+  promptReply = { status: 400, body: { error: "Kiro started working. Try again when it's done." } };
+  byId["compose-send"].onclick(); await flush();
+  check("refused: the reason shows in red", byId["compose-hint"].className.indexOf("error") >= 0 && byId["compose-hint"].textContent.indexOf("started working") >= 0,
+        byId["compose-hint"].textContent);
+  check("refused: the draft stays", byId["compose-text"].value === "one more thing", byId["compose-text"].value);
+  promptReply = { status: 200, body: { ok: true, left: 5 } };
+
+  // 8. drafts are kept per chat
+  ctx.openDetail("c2"); await flush();
+  check("another chat starts with an empty box", byId["compose-text"].value === "", byId["compose-text"].value);
+  type("for c2");
+  ctx.openDetail("c1"); await flush();
+  check("back on the first chat its draft is still there", byId["compose-text"].value === "one more thing", byId["compose-text"].value);
+
+  // 9. a note instead of the box
+  sendState = { show: "note", note: "Prompting isn't enabled for main.", sub: "Enable it on the Mac:", cmd: "prompting enable main" };
+  ctx.pollDetail(); await flush();
+  check("note: box hidden, note shown", byId["compose-box"].hidden === true && byId["compose-note"].hidden === false);
+  check("note: the Mac command is shown", byId["compose-note-cmd"].hidden === false && byId["compose-note-cmd"].textContent === "prompting enable main",
+        byId["compose-note-cmd"].textContent);
+  sendState = { show: "note", note: "Open this chat on your Mac to send to it.", sub: "Only chats open in a Kiro window can take a message." };
+  ctx.pollDetail(); await flush();
+  check("note without a command hides the command line", byId["compose-note-cmd"].hidden === true);
+
+  // 10. "from your phone"
+  const metas = byId.timeline.children.map((m) => (m.children[0] ? m.children[0].children[0].textContent : ""));
+  check("a phone message is labelled", metas[2] === "You \u00B7 from your phone", JSON.stringify(metas));
+  check("other messages are not", metas[0] === "You" && metas[1] === "Kiro", JSON.stringify(metas));
+
+  // 11. back to the list: the box goes away
+  ctx.closeDetail(); await flush();
+  check("list view: no box", byId.composer.hidden === true && document.body.className === "", document.body.className);
+
+  // 12. approvals off: Prompting shows off (the server switched it off)
+  server.on.delete("mn"); server.promptOn.delete("mn"); ctx.pollState(); await flush();
+  check("approvals off: Prompting off and greyed", !prOn() && pr().disabled === true, pr().className);
+
+  console.log(fails.length ? "\n" + fails.length + " FAILED" : "\nALL PASSED");
+  process.exit(fails.length ? 1 : 0);
+})();

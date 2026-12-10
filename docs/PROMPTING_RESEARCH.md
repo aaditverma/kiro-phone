@@ -19,7 +19,7 @@ lists the command and output behind each claim as E1, E2, and so on.
 | 3. Existing or new chats | **Existing chats only**, for now |
 | 4. Chat busy when a prompt arrives | **Hold it until the chat is free** |
 | 5. New sign-in token | Yes, before prompting exists |
-| 6. Limits | **10 prompts a day**, 4,000 characters each |
+| 6. Limits | **10 prompts a day** at first, raised to **25** on 10 Dec once it was built; 4,000 characters each |
 | 7. kiro-cli | Only if the IDE route fails after every option for it has been tried |
 | 8. Cost | The daily limit is enough |
 
@@ -27,7 +27,8 @@ lists the command and output behind each claim as E1, E2, and so on.
 |---|---|
 | 0. Decide and tidy | Decided. The new token is still to do |
 | 1. Test extension | **Passed 10 Dec** (results below). One check is left: sending to a chat that another window holds |
-| 2–4 | Not started |
+| 2. Build v1 | **Built 10 Dec**, with your changes: no queue (Send greyed while the chat works), and a separate Prompting enable and switch that work like Approvals. 16 test files pass |
+| 3–4 | Not started |
 
 ## Phase 1 results (10 Dec 2026)
 

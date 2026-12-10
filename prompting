@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Kiro Phone: choose, on this Mac, which workspaces may send prompts from the phone.
+
+  prompting enable [NAME|PATH] [--days N]   let it send prompts for N days (default 7, at most 30)
+  prompting disable [NAME|PATH]             stop it now
+  prompting status                          what's enabled, time left, on or off, prompts used today
+
+NAME is the workspace's name as the phone's side menu shows it (e.g. my-site).
+With no NAME, the workspace holding the folder you run it from is used.
+
+Enabling only lets the phone switch that workspace's Prompting on; it switches
+nothing on by itself. Prompting also needs the workspace's approvals on, so every
+command a phone prompt runs comes to the phone to approve. The phone can't enable
+a workspace or extend it: this script talks to the Kiro Phone server with a key
+that stays on this Mac. Every workspace needs enabling, the main one too.
+"""
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+HOME = os.path.expanduser("~")
+ROOT = os.environ.get("KIRO_PHONE_ROOT") or os.path.join(HOME, "kiro-phone")
+PORT = os.environ.get("KIRO_PHONE_PORT", "8787")
+MACKEY_FILE = os.environ.get("KIRO_PHONE_MACKEY") or os.path.join(ROOT, "mac-key")
+
+
+def fail(msg, code=1):
+    sys.stderr.write(msg.rstrip() + "\n")
+    sys.exit(code)
+
+
+def call(path, body=None, timeout=15):
+    try:
+        key = open(MACKEY_FILE).read().strip()
+    except OSError:
+        fail("The Mac key isn't there yet. Start the Kiro Phone server once, then try again.")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{PORT}{path}", data=json.dumps(body or {}).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            fail("The Kiro Phone server running now is older than this command. Restart it, then try again.")
+        try:
+            msg = json.load(e).get("error") or str(e)
+        except Exception:
+            msg = str(e)
+        fail(msg)
+    except (urllib.error.URLError, OSError):
+        fail(f"The Kiro Phone server isn't running on port {PORT}. Start it, then try again.")
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    days = None
+    if "--days" in rest:
+        i = rest.index("--days")
+        if i + 1 >= len(rest):
+            fail("--days needs a number, e.g. --days 3")
+        days = rest[i + 1]
+        rest = rest[:i] + rest[i + 2:]
+    target = " ".join(rest).strip()
+
+    if cmd == "enable":
+        print(call("/mac/prompt/enable", {"target": target, "cwd": os.getcwd(), "days": days})["message"])
+    elif cmd == "disable":
+        print(call("/mac/prompt/disable", {"target": target, "cwd": os.getcwd()})["message"])
+    elif cmd == "status":
+        res = call("/mac/prompt/status")
+        rows = res["workspaces"]
+        if not rows:
+            print("No workspace is enabled for prompting. Enable one with: prompting enable <name>")
+        w = max((len(r["name"]) for r in rows), default=0) + 3
+        for r in rows:
+            state = "prompting on" if r["on"] else "prompting off"
+            if not r["approvals"]:
+                state += " (its approvals aren't enabled: approvals enable " + r["name"] + ")"
+            elif not r["approvalsOn"]:
+                state += " (approvals off)"
+            print(f'{r["name"]:<{w}}{r["left"]:<18}{state}')
+        print()
+        print(f'used today        {res["used"]} of {res["daily"]}')
+        b = res.get("bridges") or 0
+        print("Kiro windows      " + (f"{b} with the bridge running" if b else
+                                      "none with the bridge running (reload a Kiro window)"))
+    else:
+        fail(f'Unknown command "{cmd}". Try: prompting help')
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
