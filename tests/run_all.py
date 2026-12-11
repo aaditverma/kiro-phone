@@ -33,6 +33,7 @@ TESTS = [
     ("test_prompting.py", "prompting: Mac enable, switch rules, send checks, window hand-off, limit, lapse, restart"),
     ("test_batch_server.py", "batch: waiting command's countdown, New reply, drafts, screenshots"),
     ("header_check.js", "phone screens: header button, its sheet, side-menu tags, Log out"),
+    ("home_check.js", "phone screens: Needs you first, tick/cross, countdown, New reply, drafts, folded steps, screenshots"),
     ("prompt_check.js", "phone screens: Prompting switch, message box, greyed Send, notes, drafts, phone label"),
     ("md_render_check.js", "message formatting renders without errors"),
     ("move_check.js", "phone move sheet: long-press, folder list, Undo, toast, New folder form"),

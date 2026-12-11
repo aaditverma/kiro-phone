@@ -1,0 +1,203 @@
+// Checks the 11 Dec batch's phone screens with web/app.js loaded headless (a small DOM stub and a
+// fake server; no browser, nothing real is touched): the home's summary, Needs you first with a
+// tick and a cross on each waiting command (answered at once, no undo), its countdown, the
+// coloured status lines (New reply green, Draft violet), the Drafts filter, a turn's steps folded
+// into one line, and screenshots sent with a message (uploaded first, then named in it).
+// Run: node tests/home_check.js
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+class El {
+  constructor(id, tag) {
+    this.id = id || ""; this.tagName = tag || "div";
+    this.className = ""; this._text = ""; this.hidden = false; this.disabled = false; this.value = "";
+    this.style = {}; this.attrs = {}; this.children = []; this.onclick = null; this.title = ""; this.listeners = {};
+  }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
+  set innerHTML(v) { this._text = ""; this.children = []; }
+  get innerHTML() { return ""; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k]; }
+  appendChild(c) { this.children.push(c); return c; }
+  addEventListener(t, fn) { this.listeners[t] = fn; }
+  fire(t) { if (this.listeners[t]) this.listeners[t]({}); }
+}
+const all = (e, out) => { out = out || []; out.push(e); (e.children || []).forEach((c) => all(c, out)); return out; };
+const find = (root, cls) => all(root).filter((e) => (" " + e.className + " ").indexOf(" " + cls + " ") >= 0);
+
+const byId = {};
+const document = {
+  hidden: false,
+  body: { scrollHeight: 0, className: "" },
+  getElementById: (id) => byId[id] || (byId[id] = new El(id)),
+  createElement: (t) => new El("", t),
+  createTextNode: (t) => { const e = new El("", "#text"); e.textContent = t; return e; },
+  createDocumentFragment: () => new El("", "#fragment"),
+  addEventListener() {},
+};
+byId.composer = new El("composer"); byId.composer.hidden = true;
+const store = { kp_project: "mn" };
+const localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+
+let CHATS = [
+  { id: "w1", title: "Release notes", state: "waiting", waiting: "approve a command", ago: "just now", preview: "x", folderId: null, needs: 1 },
+  { id: "k1", title: "Prompt limit", state: "working", activity: "editing server.py", ago: "just now", preview: "x", folderId: null },
+  { id: "n1", title: "Sign-in page fixes", state: "idle", newReply: true, ago: "25m ago", preview: "Done. A wrong code now says so.", folderId: "f1" },
+  { id: "d1", title: "Phone alerts", state: "idle", draft: "also check the error", draftAt: 200, ago: "40m ago", preview: "Done.", folderId: "f1" },
+  { id: "d2", title: "Older draft", state: "idle", draft: "older words", draftAt: 100, ago: "2d ago", preview: "Done.", folderId: null },
+  { id: "i1", title: "Install Tailscale", state: "idle", ago: "2d ago", preview: "Pushed to GitHub.", folderId: null },
+];
+let PENDING = [{ id: "p1", command: "git log --oneline -3", ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn",
+                 projectName: "kiro-phone", left: 102, desc: "Show the last three commits" }];
+const posts = [];
+const uploads = [];
+let detail = null;
+const stateNow = () => ({ approvals: true, on: ["mn"], arming: [], pending: PENDING, promptOn: ["mn"], promptable: ["mn"], promptLeft: 20 });
+function reply(data, status) { status = status || 200; return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) }); }
+function fetch(url, opts) {
+  if (opts && opts.method === "POST") {
+    if (url.indexOf("/api/upload?") === 0) {
+      uploads.push({ url, name: decodeURIComponent(opts.headers["X-File-Name"]), type: opts.headers["Content-Type"], body: opts.body });
+      return reply({ ok: true, path: ".kiro-phone-uploads/2026-12-11 154230 " + decodeURIComponent(opts.headers["X-File-Name"]) });
+    }
+    const body = JSON.parse(opts.body || "{}");
+    posts.push({ url, body });
+    if (url === "/api/decide") { PENDING = PENDING.filter((p) => p.id !== body.id); return reply({ ok: true }); }
+    if (url === "/api/prompt") return reply({ ok: true, left: 19 });
+    return reply({ ok: true });
+  }
+  if (url === "/api/projects") return reply({ projects: [{ key: "mn", name: "kiro-phone", chats: 6, working: 1, needs: 1, approvable: true, left: "no expiry", until: null, promptLeftDays: "5 days left" }] });
+  if (url.indexOf("/api/chats") === 0) return reply({ chats: CHATS, folders: [{ id: "f1", name: "Fixes" }], foldersAvailable: true,
+                                                      project: { key: "mn", approvable: true, left: "no expiry" }, state: stateNow() });
+  if (url.indexOf("/api/chat?") === 0) return reply(detail);
+  if (url === "/api/state") return reply(stateNow());
+  return Promise.reject(new Error("unexpected " + url));
+}
+let now = 1000000;
+const FakeDate = { now: () => now };
+const ctx = vm.createContext({
+  document, localStorage, fetch, console, Date: Object.assign(function () {}, FakeDate),
+  window: { scrollTo() {}, innerHeight: 800, scrollY: 0, location: { reload() {} } },
+  setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout,
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "web", "app.js"), "utf8"), ctx, { filename: "app.js" });
+
+const flush = () => new Promise((r) => setTimeout(r, 30));
+const fails = [];
+function check(name, ok, info) {
+  console.log((ok ? "PASS " : "FAIL ") + name + (ok || info == null ? "" : "  [" + info + "]"));
+  if (!ok) fails.push(name);
+}
+const list = () => byId.list.children;
+const heads = () => find(byId.list, "sec-head").map((e) => e.textContent);
+const cardOf = (title) => find(byId.list, "card").find((c) => c.children[0] && c.children[0].children[0].textContent === title);
+const lineOf = (title) => (cardOf(title) ? find(cardOf(title), "status")[0] : null);
+const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(label) === 0);
+
+(async () => {
+  await flush();
+  ctx.pollList(); await flush();
+  // 1. the home: what needs you comes first
+  check("home: the big title is the workspace", byId["hero-name"].textContent === "kiro-phone", byId["hero-name"].textContent);
+  check("home: amber line counts the waiting commands", byId["hero-needs"].hidden === false && byId["hero-needs"].textContent === "1 command needs you",
+        byId["hero-needs"].textContent);
+  check("home: the summary says what else is going on", byId["hero-sum"].textContent === "1 working \u00B7 1 new reply \u00B7 2 drafts", byId["hero-sum"].textContent);
+  check("home: Needs you, then Working, then folders", JSON.stringify(heads().slice(0, 2)) === JSON.stringify(["Needs you", "Working"])
+        && find(byId.list, "folder-name").map((e) => e.textContent).join() === "Fixes,No folder", JSON.stringify(heads()));
+  const w = find(byId.list, "wcard")[0];
+  check("Needs you: one card for the waiting command", find(byId.list, "wcard").length === 1);
+  check("its card names the chat and shows the command", w && find(w, "wc-chat")[0].textContent === "Release notes"
+        && find(w, "wc-cmd")[0].textContent === "git log --oneline -3");
+  check("its countdown has no 'left'", w && find(w, "wc-left")[0].textContent === "1:42", w && find(w, "wc-left")[0].textContent);
+  now += 5000; ctx.tick();
+  check("the countdown ticks down", find(w, "wc-left")[0].textContent === "1:37", find(w, "wc-left")[0].textContent);
+  check("a waiting chat isn't repeated in its folder", !cardOf("Release notes"));
+  check("a working chat sits under Working, line in blue words", lineOf("Prompt limit") && lineOf("Prompt limit").className === "status working"
+        && lineOf("Prompt limit").textContent === "Editing server.py", lineOf("Prompt limit") && lineOf("Prompt limit").textContent);
+  check("New reply: green line with the reply's start", lineOf("Sign-in page fixes").className === "status newreply"
+        && lineOf("Sign-in page fixes").textContent === "New reply \u00B7 Done. A wrong code now says so.", lineOf("Sign-in page fixes").textContent);
+  check("Draft: violet line with your words", lineOf("Phone alerts").className === "status draft"
+        && lineOf("Phone alerts").textContent === "Draft: also check the error", lineOf("Phone alerts").textContent);
+  check("an ordinary finished chat: grey line, no tags", lineOf("Install Tailscale").className === "status idle"
+        && find(byId.list, "pill").length === 0, lineOf("Install Tailscale").className);
+  check("times are short (now, 25m)", find(cardOf("Sign-in page fixes"), "when")[0].textContent === "25m");
+  check("the folder dot is green for a new reply", find(byId.list, "folder-dot").some((d) => d.className === "folder-dot newreply"));
+  check("chips: All, Active, Needs you, Drafts", byId.chips.children.map((c) => c.textContent).join("|") === "All|Active 2|Needs you 1|Drafts 2",
+        byId.chips.children.map((c) => c.textContent).join("|"));
+  check("the Needs you chip is amber while something waits", chipOf("Needs you").className.indexOf("has") >= 0, chipOf("Needs you").className);
+
+  // 2. the tick answers that one command at once
+  find(w, "wc-allow")[0].onclick({ stopPropagation() {} }); await flush();
+  const d = posts.filter((p) => p.url === "/api/decide").pop() || {};
+  check("the tick allows that one command", d.body && d.body.id === "p1" && d.body.decision === "allow", JSON.stringify(d));
+  check("no undo note: the command just goes", !byId.toast || byId.toast.hidden !== false || byId["toast-msg"].textContent.indexOf("Undo") < 0);
+  check("its card leaves the list", find(byId.list, "wcard").length === 0);
+  PENDING = [{ id: "p2", command: "rm -rf build", ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 60 }];
+  ctx.pollState(); ctx.pollList(); await flush();
+  find(byId.list, "wcard")[0] && find(find(byId.list, "wcard")[0], "wc-reject")[0].onclick({ stopPropagation() {} }); await flush();
+  const d2 = posts.filter((p) => p.url === "/api/decide").pop() || {};
+  check("the cross rejects it", d2.body && d2.body.id === "p2" && d2.body.decision === "deny", JSON.stringify(d2));
+
+  // 3. the Drafts filter: chats with a draft, newest draft first, violet when chosen
+  chipOf("Drafts").onclick(); await flush();
+  check("Drafts: only the chats with a draft, newest first", find(byId.list, "card").map((c) => c.children[0].children[0].textContent).join() === "Phone alerts,Older draft",
+        find(byId.list, "card").map((c) => c.children[0].children[0].textContent).join());
+  check("Drafts chip is selected (violet in the CSS)", chipOf("Drafts").className.indexOf("drafts") >= 0 && chipOf("Drafts").className.indexOf("sel") >= 0,
+        chipOf("Drafts").className);
+  chipOf("All").onclick(); await flush();
+
+  // 4. a chat: steps folded into one line, approvals in view, pictures in a sent message
+  detail = { id: "k1", title: "Prompt limit", state: "working", ago: "now", project: "mn", projectName: "kiro-phone", draft: "",
+    send: { show: "box", can: true }, timeline: [
+      { id: "t1", who: "you", text: "raise the limit\n\nAttached from my phone (in this workspace; open them with your file reader):\n- .kiro-phone-uploads/2026-12-11 154230 Screenshot 1.png", ago: "3m ago", phone: true },
+      { id: "t2", who: "act", text: "reading server.py", ago: "3m ago" },
+      { id: "t3", who: "act", text: "editing server.py", ago: "2m ago" },
+      { id: "t4", who: "kiro", text: "Raised it.", ago: "1m ago" },
+      { id: "t5", who: "act", text: "asked to approve a command", ago: "1m ago" },
+      { id: "t6", who: "act", text: "running the tests", ago: "now" },
+    ] };
+  ctx.openDetail("k1"); await flush();
+  const tl = byId.timeline.children;
+  const steps = find(byId.timeline, "steps");
+  check("two steps fold into one line", steps.length === 2 && steps[0].textContent === "Ran 2 steps \u00B7 tap to see them", steps.map((s) => s.textContent).join(" | "));
+  check("the live one shows the newest step", steps[1].className.indexOf("live") >= 0 && steps[1].textContent === "Running the tests \u00B7 1 step so far",
+        steps[1].textContent);
+  check("an approval stays in view", find(byId.timeline, "wait").length === 1 && find(byId.timeline, "wait")[0].textContent === "Asked to approve a command");
+  steps[0].onclick(); await flush();
+  check("tapping the line opens its steps", find(byId.timeline, "steps-list").length === 1
+        && find(find(byId.timeline, "steps-list")[0], "act").map((e) => e.textContent).join() === "Reading server.py,Editing server.py");
+  check("a sent picture shows as a file chip, not the path", find(byId.timeline, "mfile").map((e) => e.textContent).join() === "Screenshot 1.png",
+        find(byId.timeline, "mfile").map((e) => e.textContent).join());
+  check("the message text keeps only your words", find(tl[0], "md")[0].textContent.indexOf("Attached") < 0);
+  check("the chat header says what it's doing, in blue", byId.sub.className === "sub working" && byId.sub.textContent === "Running the tests"
+        || byId.sub.textContent === "Working", byId.sub.className + " " + byId.sub.textContent);
+
+  // 5. screenshots: picked, shown above the box, uploaded first, then named in the message
+  const png = { name: "Screenshot 1.png", type: "image/png", size: 412000 };
+  const pdf = { name: "statement.pdf", type: "application/pdf", size: 1000 };
+  byId["attach-input"].files = [png, pdf];
+  byId["attach-input"].fire("change"); await flush();
+  check("a PDF is turned away for now", byId["toast-msg"].textContent.indexOf("PNG, JPG or WebP") >= 0, byId["toast-msg"].textContent);
+  check("the screenshot sits above the box", byId["attach-chips"].hidden === false && find(byId["attach-chips"], "achip-name")[0].textContent === "Screenshot 1.png"
+        && find(byId["attach-chips"], "achip-size")[0].textContent === "402 KB", byId["attach-chips"].hidden);
+  check("Send works with just a picture", byId["compose-send"].disabled === false);
+  byId["compose-text"].value = "why the old error?"; byId["compose-text"].fire("input");
+  byId["compose-send"].onclick(); await flush(); await flush();
+  check("the picture goes up first, to this chat", uploads.length === 1 && uploads[0].url === "/api/upload?chat=k1" && uploads[0].name === "Screenshot 1.png"
+        && uploads[0].type === "image/png", JSON.stringify(uploads.map((u) => u.url)));
+  const p = posts.filter((x) => x.url === "/api/prompt").pop() || {};
+  check("then the message names it", p.body && p.body.text === "why the old error?" && JSON.stringify(p.body.files) === JSON.stringify([".kiro-phone-uploads/2026-12-11 154230 Screenshot 1.png"]),
+        JSON.stringify(p.body));
+  check("sent: the chips clear", byId["attach-chips"].hidden === true && find(byId["attach-chips"], "achip").length === 0);
+  byId["attach-input"].files = [png, png, png, png];
+  byId["attach-input"].fire("change"); await flush();
+  check("three pictures at most", find(byId["attach-chips"], "achip").length === 3 && byId.attach.disabled === true);
+  find(byId["attach-chips"], "achip-x")[0].onclick(); await flush();
+  check("✕ removes one", find(byId["attach-chips"], "achip").length === 2 && byId.attach.disabled === false);
+
+  console.log(fails.length ? "\n" + fails.length + " FAILED" : "\nALL PASSED");
+  process.exit(fails.length ? 1 : 0);
+})();
