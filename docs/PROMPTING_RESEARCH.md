@@ -19,7 +19,7 @@ lists the command and output behind each claim as E1, E2, and so on.
 | 3. Existing or new chats | **Existing chats only**, for now |
 | 4. Chat busy when a prompt arrives | **Hold it until the chat is free** |
 | 5. New sign-in token | Yes, before prompting exists |
-| 6. Limits | **10 prompts a day** at first, raised to **25** on 10 Dec once it was built; 4,000 characters each |
+| 6. Limits | **10 prompts a day** at first, raised to **25** on 10 Dec once it was built and to **50** on 11 Dec; 4,000 characters each |
 | 7. kiro-cli | Only if the IDE route fails after every option for it has been tried |
 | 8. Cost | The daily limit is enough |
 

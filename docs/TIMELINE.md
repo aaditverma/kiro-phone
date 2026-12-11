@@ -222,6 +222,7 @@ they were noted. "Now → next" at the bottom is where things stand.
   - Screenshots (PNG, JPG, WebP) go with a message. They are saved in the chat's own workspace,
     in `.kiro-phone-uploads/` (which git leaves out), and the message names them.
   - The off-network key box fits narrow phones.
+  - The phone can send up to 50 prompts a day (was 25).
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making
   folders, phone alerts, drafts and sending prompts with screenshots work on the home Wi-Fi, on
