@@ -659,12 +659,21 @@ function pollList() {
 
 function pendingFor(id) { return pending.filter(function (p) { return p.chatId && p.chatId === id; }); }
 
+// The chat bar's time, in words: the server's "5s ago" / "4m ago" / "2h ago" / "3d ago" read as
+// "just now" for the first minute, then "4 min ago", "2 hours ago", "3 days ago".
+function finishedAgo(ago) {
+  var m = /^(\d+)([smhd]) ago$/.exec(String(ago || ""));
+  if (!m) return ago ? "Finished " + ago : "Finished";
+  var n = +m[1], unit = { m: " min", h: n === 1 ? " hour" : " hours", d: n === 1 ? " day" : " days" }[m[2]];
+  return m[2] === "s" ? "Finished just now" : "Finished " + n + unit + " ago";
+}
+
 function detailStatus(d) {
   var mine = pendingFor(d.id).length;
   if (mine) return { cls: "waiting", text: mine > 1 ? mine + " commands to approve" : "Approve a command" };
   if (d.state === "working") return { cls: "working", text: d.activity ? cap(d.activity) : "Working" };
   if (d.state === "waiting") return { cls: "waiting", text: cap(d.waiting || "approve a command") };
-  return { cls: "", text: "Finished " + d.ago };
+  return { cls: "", text: finishedAgo(d.ago) };
 }
 
 // ---- the message box (Prompting): grey when empty, blue while typing, violet while a draft

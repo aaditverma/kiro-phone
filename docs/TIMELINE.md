@@ -223,6 +223,9 @@ they were noted. "Now → next" at the bottom is where things stand.
     in `.kiro-phone-uploads/` (which git leaves out), and the message names them.
   - The off-network key box fits narrow phones.
   - The phone can send up to 100 prompts a day (was 25, then 50).
+  - The bar at the top of a chat is quieter: a smaller name, Android's back arrow, a blue spinner
+    or an amber dot before the status, "Finished just now", and the chat fades out under the
+    bar instead of meeting a line.
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making
   folders, phone alerts, drafts and sending prompts with screenshots work on the home Wi-Fi, on
