@@ -1,0 +1,188 @@
+{
+  "name": "kiro-session-folders",
+  "displayName": "Kiro Session Folders",
+  "description": "Group Kiro conversations into your own folders and open them in Agent Focus.",
+  "version": "0.4.0",
+  "publisher": "local",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "sessionFolders",
+          "title": "Session Folders",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "sessionFolders": [
+        {
+          "id": "sessionFolders.tree",
+          "name": "Conversations"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "sessionFolders.tree",
+        "contents": "No Kiro conversations found."
+      }
+    ],
+    "commands": [
+      {
+        "command": "sessionFolders.newFolder",
+        "title": "New Folder…",
+        "category": "Session Folders",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "sessionFolders.refresh",
+        "title": "Refresh",
+        "category": "Session Folders",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "sessionFolders.pick",
+        "title": "Open a Conversation from a Folder…",
+        "category": "Session Folders"
+      },
+      {
+        "command": "sessionFolders.openFloating",
+        "title": "Open Folders Window",
+        "category": "Session Folders",
+        "icon": "$(multiple-windows)"
+      },
+      {
+        "command": "sessionFolders.openSession",
+        "title": "Open in Agent Focus",
+        "category": "Session Folders"
+      },
+      {
+        "command": "sessionFolders.openInThisWindow",
+        "title": "Open in This Window's Chat",
+        "category": "Session Folders"
+      },
+      {
+        "command": "sessionFolders.moveToFolder",
+        "title": "Move to Folder…",
+        "category": "Session Folders"
+      },
+      {
+        "command": "sessionFolders.removeFromFolder",
+        "title": "Remove from Folder",
+        "category": "Session Folders"
+      },
+      {
+        "command": "sessionFolders.renameFolder",
+        "title": "Rename…",
+        "category": "Session Folders"
+      },
+      {
+        "command": "sessionFolders.deleteFolder",
+        "title": "Delete Folder",
+        "category": "Session Folders"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "sessionFolders.pick",
+        "key": "alt+shift+f",
+        "when": "isStandaloneWindow"
+      },
+      {
+        "command": "sessionFolders.openFloating",
+        "key": "alt+shift+g",
+        "when": "isStandaloneWindow"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "sessionFolders.newFolder",
+          "when": "view == sessionFolders.tree",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sessionFolders.openFloating",
+          "when": "view == sessionFolders.tree",
+          "group": "navigation@2"
+        },
+        {
+          "command": "sessionFolders.refresh",
+          "when": "view == sessionFolders.tree",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "sessionFolders.openSession",
+          "when": "view == sessionFolders.tree && viewItem =~ /^session/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "sessionFolders.openInThisWindow",
+          "when": "view == sessionFolders.tree && viewItem =~ /^session.*\\.local$/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "sessionFolders.moveToFolder",
+          "when": "view == sessionFolders.tree && viewItem =~ /^session/",
+          "group": "2_folder@1"
+        },
+        {
+          "command": "sessionFolders.removeFromFolder",
+          "when": "view == sessionFolders.tree && viewItem =~ /^session\\.filed/",
+          "group": "2_folder@2"
+        },
+        {
+          "command": "sessionFolders.renameFolder",
+          "when": "view == sessionFolders.tree && viewItem == folder",
+          "group": "1_edit@1"
+        },
+        {
+          "command": "sessionFolders.deleteFolder",
+          "when": "view == sessionFolders.tree && viewItem == folder",
+          "group": "1_edit@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "sessionFolders.openSession",
+          "when": "false"
+        },
+        {
+          "command": "sessionFolders.openInThisWindow",
+          "when": "false"
+        },
+        {
+          "command": "sessionFolders.moveToFolder",
+          "when": "false"
+        },
+        {
+          "command": "sessionFolders.removeFromFolder",
+          "when": "false"
+        },
+        {
+          "command": "sessionFolders.renameFolder",
+          "when": "false"
+        },
+        {
+          "command": "sessionFolders.deleteFolder",
+          "when": "false"
+        }
+      ]
+    }
+  }
+}

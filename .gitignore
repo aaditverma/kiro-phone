@@ -37,5 +37,6 @@ __pycache__/
 /prompt-count.json
 /prompts-sent.json
 /ext-key
-# The bridge extension's built package
+# The bridge extension's and the folders add-on's built packages
 /extension/*.vsix
+/session-folders/*.vsix

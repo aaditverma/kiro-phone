@@ -1,0 +1,6 @@
+scratch/**
+tests/**
+build.py
+NOTES.md
+*.vsix
+.DS_Store

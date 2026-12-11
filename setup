@@ -7,18 +7,23 @@ server running. Run it from anywhere; it works on the folder it's in.
   ./setup --main-workspace PATH   also name a main workspace (saved in local.json)
   ./setup --alerts chrome|default where tapping a phone alert opens (saved in local.json)
   ./setup --port N                use another port than 8787 (saved in local.json)
+  ./setup --folders               also add the Session Folders add-on (session-folders/)
+                                  to Kiro: chat folders in Kiro and on the phone
 
-Safe to run again: a login item that's already set up is left alone, and settings
-already in local.json are kept unless you give a new value. It never touches your
-Kiro rules, the hook or the tunnel.
+Safe to run again: a login item that's already set up is left alone, settings
+already in local.json are kept unless you give a new value, and an add-on already at
+this version isn't installed again. It never touches your Kiro rules, the hook or the
+tunnel.
 """
 import json
 import os
 import platform
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -29,12 +34,16 @@ AGENTS = os.environ.get("KIRO_PHONE_LAUNCHAGENTS") or os.path.join(HOME, "Librar
 NO_LAUNCHCTL = os.environ.get("KIRO_PHONE_NO_LAUNCHCTL") == "1"   # tests: print launchctl, don't run it
 LOCAL = os.environ.get("KIRO_PHONE_LOCAL") or os.path.join(APP, "local.json")
 KIRO_APPS = ["/Applications/Kiro.app", os.path.join(HOME, "Applications", "Kiro.app")]
-EXTENSIONS = os.path.join(HOME, ".kiro", "extensions")
+EXTENSIONS = os.environ.get("KIRO_PHONE_EXTENSIONS") or os.path.join(HOME, ".kiro", "extensions")
+FOLDERS_SRC = os.path.join(APP, "session-folders")
+FOLDERS_ID = "local.kiro-session-folders"
+KIRO_CLI = os.environ.get("KIRO_PHONE_KIRO_CLI")   # tests: a stand-in for Kiro's kiro command
 LAYOUT = os.path.join(HOME, "Library", "Application Support", "Kiro", "User", "globalStorage",
                       "local.kiro-session-folders", "layout.json")
 CHROME = ["/Applications/Google Chrome.app", os.path.join(HOME, "Applications", "Google Chrome.app")]
 
 problems = []
+installed_now = []   # add-ons this run installed (for the reload note at the end)
 
 
 def say(label, text):
@@ -70,8 +79,79 @@ def read_local():
         return None
 
 
+def _vkey(v):
+    return [int(x) for x in re.findall(r"\d+", v)]
+
+
+def folders_versions():
+    """(the Session Folders version installed in Kiro or None, this copy's version or None)."""
+    try:
+        here = json.load(open(os.path.join(FOLDERS_SRC, "package.json"), encoding="utf-8")).get("version")
+    except Exception:
+        here = None
+    found = []
+    try:
+        for n in os.listdir(EXTENSIONS):
+            m = re.fullmatch(re.escape(FOLDERS_ID) + r"-(\d+(?:\.\d+)*)", n)
+            if m:
+                found.append(m.group(1))
+    except OSError:
+        pass
+    return (max(found, key=_vkey) if found else None), here
+
+
+def kiro_cli():
+    """Kiro's own command for installing add-ons: `kiro` if it's set up, else the same
+    program inside Kiro.app."""
+    if KIRO_CLI:
+        return KIRO_CLI
+    found = shutil.which("kiro")
+    if found:
+        return found
+    for app in KIRO_APPS:
+        p = os.path.join(app, "Contents", "Resources", "app", "bin", "code")
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def install_folders(change, installed, here):
+    """./setup --folders: build session-folders/ and install it, unless this version is in."""
+    if not here:
+        problem("Session Folders", f"{FOLDERS_SRC} is missing, or its package.json has no version.")
+        return
+    if installed == here:
+        say("Session Folders", f"{here} is already installed: nothing to do")
+        return
+    cli = kiro_cli()
+    if not cli:
+        problem("Session Folders", "Kiro wasn't found in Applications, so the add-on can't be installed. "
+                "Install Kiro first, then run ./setup --folders again.")
+        return
+    if not change:
+        say("Session Folders", f"would build {here} and install it into Kiro")
+        return
+    out_dir = tempfile.mkdtemp(prefix="kp-folders-")
+    try:
+        r = subprocess.run([sys.executable, os.path.join(FOLDERS_SRC, "build.py"), out_dir],
+                           capture_output=True, text=True, timeout=120)
+        lines = r.stdout.strip().splitlines()
+        vsix = lines[-1] if r.returncode == 0 and lines else ""
+        if not vsix or not os.path.exists(vsix):
+            problem("Session Folders", "couldn't build the add-on: " + ((r.stderr or "").strip()[-300:] or "no output"))
+            return
+        r = subprocess.run([cli, "--install-extension", vsix], capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            problem("Session Folders", "Kiro couldn't install it: " + ((r.stderr or r.stdout or "").strip()[-300:] or f"exit {r.returncode}"))
+            return
+        say("Session Folders", f"{here} installed" + (f" (was {installed})" if installed else ""))
+        installed_now.append("Session Folders")
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
+
+
 def args():
-    a = {"check": False, "main_workspace": None, "alerts": None, "port": None}
+    a = {"check": False, "main_workspace": None, "alerts": None, "port": None, "folders": False}
     argv = sys.argv[1:]
     i = 0
     while i < len(argv):
@@ -81,6 +161,8 @@ def args():
             sys.exit(0)
         if k == "--check":
             a["check"] = True
+        elif k == "--folders":
+            a["folders"] = True
         elif k in ("--main-workspace", "--alerts", "--port"):
             if i + 1 >= len(argv):
                 sys.exit(f"{k} needs a value. Try: ./setup --help")
@@ -148,14 +230,17 @@ def main():
     else:
         say("Kiro", f"{kv} (tested)")
 
-    try:
-        sf = os.path.exists(LAYOUT) or any(n.startswith("local.kiro-session-folders") for n in os.listdir(EXTENSIONS))
-    except OSError:
-        sf = os.path.exists(LAYOUT)
-    say("Session Folders", "installed: chat folders show on the phone" if sf else
-        "not installed: the phone shows chats without folders")
+    sf_installed, sf_here = folders_versions()
+    if sf_installed and sf_here and _vkey(sf_installed) < _vkey(sf_here):
+        say("Session Folders", f"{sf_installed} installed; this copy has {sf_here}: ./setup --folders updates it")
+    elif sf_installed:
+        say("Session Folders", f"{sf_installed} installed: chat folders show in Kiro and on the phone")
+    elif os.path.exists(LAYOUT):
+        say("Session Folders", "not installed, but its folders file is there: ./setup --folders adds it back")
+    else:
+        say("Session Folders", "not installed: ./setup --folders adds it (chat folders in Kiro and on the phone)")
     say("Google Chrome", "installed" if any(os.path.isdir(p) for p in CHROME) else
-        "not installed: step 5 of the README makes the phone's QR code in Chrome; send yourself the link another private way instead")
+        "not installed: step 4 of the README makes the phone's QR code in Chrome; send yourself the link another private way instead")
 
     # local.json: keep what's there, add what was asked for
     local = read_local()
@@ -219,6 +304,9 @@ def main():
         problem("server", f"not answering on port {port}. See {os.path.join(APP, 'server.log')}.")
     else:
         say("server", f"not running on port {port}")
+
+    if a["folders"]:
+        install_folders(change, sf_installed, sf_here)
     return finish(change)
 
 
@@ -231,6 +319,10 @@ def finish(change):
         print("Nothing was changed.")
         return 0
     app = APP if APP != os.path.join(HOME, "kiro-phone") else "~/kiro-phone"
+    if installed_now:
+        print("Now reload each Kiro window (Cmd+Shift+P, then \"Developer: Reload Window\"), and quit")
+        print("Kiro (Cmd+Q) and open it again, so the Agent Focus window loads Session Folders too.")
+        print()
     print("Next, the steps only you can do (README, Set up, from step 3):")
     print("  3. In Kiro, trust each workspace you want on the phone, then reload its window.")
     print(f'  4. Open the sign-in link on your phone:  open -na "Google Chrome" --args --incognito "$({app}/approvals link | head -1)"')

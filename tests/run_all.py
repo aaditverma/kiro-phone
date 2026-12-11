@@ -26,6 +26,7 @@ TESTS = [
     ("test_setup.py", "./setup: --check changes nothing, writes local.json and the login item, leaves others alone"),
     ("test_move.py", "move a chat between folders; cross-project refused; broken/missing layout"),
     ("test_folders.py", "make a folder from the phone: same name reuses, Undo, name rules, broken layout"),
+    ("test_folders_shared.py", "the phone and the Session Folders add-on on one folders file, both ways"),
     ("test_access.py", "off-network key gate: tunnel locked until the 48h key; LAN never locked"),
     ("test_notify.py", "phone alerts: off until set up, approval alert without the command, turn alerts, off"),
     ("test_tunnel.py", "quick tunnel: sign-in paste box, new-address alert, taps open Chrome at the tunnel, bursts"),
@@ -37,6 +38,8 @@ TESTS = [
     ("open_check.js", "an alert's link opens its chat in the right workspace, sheet up"),
     ("key_format_check.js", "key screen: a hyphen after every four characters as you type"),
     ("general_check.js", "phone screens: no folders without Session Folders; the Kiro version note"),
+    ("../session-folders/tests/check.js", "Session Folders add-on: tab, pick list, floating window, on sample chats"),
+    ("../session-folders/tests/page-check.js", "Session Folders floating window's page (skipped without jsdom)"),
 ]
 
 

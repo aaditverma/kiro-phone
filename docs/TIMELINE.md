@@ -191,9 +191,21 @@ they were noted. "Now → next" at the bottom is where things stand.
     running server's approvals.
   - The tests make their own sign-in token, so they pass on a fresh copy.
 
+### Phase 22: Session Folders in the repo (11 Dec)
+- The phone's folder features need the Session Folders add-on in Kiro, which until now lived
+  outside the repo. **Decided:** keep the two add-ons separate but in one repo, with Session
+  Folders keeping its name, so an existing install and its folders stay exactly where they are.
+- **Built:**
+  - `session-folders/` holds the add-on. `./setup --folders` builds it without Node.js and
+    installs it into Kiro, and does nothing when that version is already installed.
+  - Its own tests run on sample chats.
+  - A new test has the phone and the add-on work on the same folders file, both ways, so a
+    format change on either side gets caught.
+
 ### Now → next
 - **Now:** viewing, per-workspace approvals, moving chats, making folders, phone alerts and
   sending prompts work on the home Wi-Fi, on the phone's hotspot and, through the quick
-  tunnel, from any network. Anyone can set it up on their own Mac with `./setup`.
+  tunnel, from any network. Anyone can set it up on their own Mac with `./setup`, and add
+  folders with `./setup --folders`.
 - **Next:** accepting Kiro's file-change reviews from the phone.
 - **Later:** new chats from the phone, a Stop button if Kiro adds one, and styling.

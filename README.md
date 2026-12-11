@@ -36,6 +36,12 @@ again later:
 - `--alerts default`: phone alert taps open the phone's default browser instead of Chrome.
 - `--port N`: another port than 8787.
 
+**Folders, optional:** `./setup --folders` adds the Session Folders add-on (in `session-folders/`)
+to Kiro, for every window. You get a Session Folders tab for sorting chats into folders, and the
+phone shows the same folders and can move chats between them. Without it, the phone lists chats
+without folders. Afterwards, reload each Kiro window, and quit and reopen Kiro (Cmd+Q) for Agent
+Focus. Running it again does nothing while that version is installed.
+
 To restart the server, run `kill $(lsof -tiTCP:8787 -sTCP:LISTEN)`: it comes back by itself, with
 every workspace's approvals off. A second server started by hand stops at once and changes
 nothing.
@@ -174,5 +180,6 @@ Never open port 8787 to the internet itself. Keep `token`, `mac-key`, `ext-key`,
 for n in server tunnel; do launchctl bootout gui/$(id -u)/com.kiro.phone.$n; rm -f ~/Library/LaunchAgents/com.kiro.phone.$n.plist; done
 rm ~/.kiro/hooks/kiro-phone-gate.json    # remove the hook, after stopping
 kiro --uninstall-extension local.kiro-phone-bridge    # remove the prompting extension, then reload Kiro's windows
+kiro --uninstall-extension local.kiro-session-folders    # remove the folders add-on, then reload Kiro's windows
 python3 ~/kiro-phone/tests/run_all.py    # tests; the .js ones need Node.js
 ```

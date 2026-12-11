@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 APP = os.environ.get("KP_APP") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 fails = []
@@ -28,7 +29,22 @@ local = os.path.join(tmp, "local.json")
 work = os.path.join(tmp, "my project")
 os.makedirs(work)
 plist = os.path.join(agents, "com.kiro.phone.server.plist")
-env = dict(os.environ, KIRO_PHONE_LAUNCHAGENTS=agents, KIRO_PHONE_LOCAL=local, KIRO_PHONE_NO_LAUNCHCTL="1")
+# A stand-in for Kiro's add-on folder and its `kiro` command: the stand-in logs its
+# arguments, keeps a copy of the package it was given, and "installs" it.
+ext = os.path.join(tmp, "extensions")
+os.makedirs(ext)
+fake_log = os.path.join(tmp, "kiro-cli.log")
+got = os.path.join(tmp, "got.vsix")
+fake = os.path.join(tmp, "fake-kiro")
+with open(fake, "w") as f:
+    f.write('#!/bin/sh\necho "$@" >> "$FAKE_LOG"\n'
+            'if [ "$1" = "--install-extension" ] && [ -f "$2" ]; then cp "$2" "$FAKE_GOT"; '
+            'mkdir -p "$FAKE_EXT/local.kiro-session-folders-$FAKE_VERSION"; fi\n')
+os.chmod(fake, 0o755)
+version = json.load(open(os.path.join(APP, "session-folders", "package.json")))["version"]
+env = dict(os.environ, KIRO_PHONE_LAUNCHAGENTS=agents, KIRO_PHONE_LOCAL=local, KIRO_PHONE_NO_LAUNCHCTL="1",
+           KIRO_PHONE_EXTENSIONS=ext, KIRO_PHONE_KIRO_CLI=fake, FAKE_LOG=fake_log, FAKE_GOT=got, FAKE_EXT=ext,
+           FAKE_VERSION=version)
 
 
 def setup(*a):
@@ -80,6 +96,39 @@ try:
     check("a bad option value is refused", rc != 0 and "chrome" in out, out)
     rc, out = setup("--main-workspace", os.path.join(tmp, "missing"))
     check("a main workspace that isn't a folder is refused", rc == 1 and "isn't a folder" in out, out)
+
+    # ---- Session Folders (./setup --folders) ----
+    open(local, "w").write("{}\n")
+    open(plist, "w").write(before[1])   # this folder's own login item again, so no other problem is reported
+    rc, out = setup("--check")
+    check("folders: --check says it isn't installed and how to add it", "./setup --folders adds it" in out, out)
+    rc, out = setup("--check", "--folders")
+    check("folders: --check --folders only says what it would do",
+          rc == 0 and "would build " + version in out and not os.path.exists(fake_log), out)
+    rc, out = setup("--folders")
+    calls = open(fake_log).read().split() if os.path.exists(fake_log) else []
+    check("folders: installs with Kiro's command and the built package",
+          rc == 0 and calls[:1] == ["--install-extension"] and calls[1:2] and calls[1].endswith(f"-{version}.vsix"), (out, calls))
+    try:
+        z = zipfile.ZipFile(got)
+        pkg = json.loads(z.read("extension/package.json"))
+        names = set(z.namelist())
+    except Exception as e:
+        pkg, names = {}, set()
+    check("folders: the package is this copy, with its name and version",
+          pkg.get("publisher") == "local" and pkg.get("name") == "kiro-session-folders" and pkg.get("version") == version, pkg)
+    check("folders: the package leaves out tests, build.py and the notes",
+          "extension/extension.js" in names and not any(n.startswith("extension/tests/") or n.endswith("build.py")
+                                                        or n.endswith("NOTES.md") for n in names), sorted(names))
+    check("folders: it says so, and to reload Kiro's windows", f"{version} installed" in out and "Reload Window" in out, out)
+    check("folders: the build was cleaned up", not [n for n in os.listdir(os.path.join(APP, "session-folders"))
+                                                     if n.endswith(".vsix")])
+    rc, out = setup("--folders")
+    check("folders: run again, it's already installed and Kiro isn't asked again",
+          rc == 0 and "already installed" in out and len(open(fake_log).read().split()) == 2, out)
+    os.rename(os.path.join(ext, f"local.kiro-session-folders-{version}"), os.path.join(ext, "local.kiro-session-folders-0.0.1"))
+    rc, out = setup("--check")
+    check("folders: an older version installed: --check offers the update", "0.0.1 installed; this copy has " + version in out, out)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -1,0 +1,186 @@
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  color: var(--vscode-foreground);
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  user-select: none;
+}
+
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 8px;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, transparent);
+}
+
+.bar-btn {
+  font: inherit;
+  padding: 3px 10px;
+  border: none;
+  border-radius: 2px;
+  cursor: pointer;
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+}
+
+.bar-btn:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.header,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+
+.row {
+  padding-left: 30px;
+}
+
+.header:hover,
+.row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.header:focus-visible,
+.row:focus-visible,
+.act:focus-visible,
+.bar-btn:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.label,
+.title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.count,
+.meta {
+  flex: none;
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.92em;
+}
+
+.icon {
+  flex: none;
+  display: flex;
+  width: 16px;
+  height: 16px;
+}
+
+.icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chevron {
+  transition: transform 0.1s;
+}
+
+.chevron.closed {
+  transform: rotate(-90deg);
+}
+
+.acts {
+  display: none;
+  flex: none;
+  gap: 2px;
+}
+
+.header:hover .acts,
+.header:focus-within .acts,
+.row:hover .acts,
+.row:focus-within .acts {
+  display: flex;
+}
+
+.act {
+  display: flex;
+  padding: 1px;
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  background: none;
+}
+
+.act:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+.section-label {
+  padding: 10px 8px 4px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vscode-descriptionForeground);
+}
+
+.placeholder {
+  height: 22px;
+  line-height: 22px;
+  padding-left: 30px;
+  font-style: italic;
+  color: var(--vscode-descriptionForeground);
+}
+
+.empty {
+  padding: 12px 8px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.group.drop > .header,
+.group.drop > .rows,
+.section-label.drop {
+  background: var(--vscode-list-dropBackground);
+}
+
+.row.dragging {
+  opacity: 0.5;
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 4px;
+  border-radius: 50%;
+  background: var(--vscode-progressBar-background);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot {
+    animation: none;
+  }
+}
