@@ -83,7 +83,7 @@ h1 { margin: 0; font-size: 1.25rem; font-weight: 600; line-height: 1.3; overflow
 .view { padding: 0.5rem 1rem calc(env(safe-area-inset-bottom) + 1.5rem); max-width: 45rem; margin: 0 auto; }
 body.composing .view { padding-bottom: calc(var(--composer-h, 4rem) + 1rem); }
 .empty { color: var(--text2); text-align: center; padding: 3rem 1.25rem; }
-.sec-head { display: flex; justify-content: space-between; color: var(--text2); font-size: 0.8125rem; font-weight: 600; margin: 1rem 0.25rem 0.5rem; }
+.sec-head { display: flex; justify-content: space-between; color: var(--text2); font-size: 0.875rem; font-weight: 600; margin: 1rem 0.25rem 0.5rem; }   /* same size and weight as a folder name */
 .sec-head.needs { color: var(--amber); }
 
 /* ---- chat cards: title and time, then ONE status line with its icon ---- */
@@ -133,12 +133,12 @@ body.composing .view { padding-bottom: calc(var(--composer-h, 4rem) + 1rem); }
 .folder-head:active { opacity: .7; }
 .chev { display: inline-block; width: 0.5rem; height: 0.5rem; border-right: 1.5px solid var(--text2); border-bottom: 1.5px solid var(--text2); transform: rotate(45deg); transition: transform .15s; margin: 0 0.25rem; }
 .chev.closed { transform: rotate(-45deg); }
-.folder-name { flex: 1; font-weight: 600; font-size: 1rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-name { flex: 1; font-weight: 600; font-size: 0.875rem; color: var(--text2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder-dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; flex: none; }
 .folder-dot.waiting { background: var(--amber); }
 .folder-dot.working { background: var(--blue); }
 .folder-dot.newreply { background: var(--green); }
-.folder-count { flex: none; color: var(--text2); font-size: 0.875rem; }
+.folder-count { flex: none; color: var(--text3); font-size: 0.875rem; }
 .folder-body .card:last-child { margin-bottom: 0.25rem; }
 
 /* ---- a chat ---- */
