@@ -170,6 +170,16 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   check("emptying the box: no longer violet", byId["compose-text"].className === "compose-text", byId["compose-text"].className);
   type("one more thing");
 
+  // 8b. pictures waiting to go stay with their chat while you leave and come back
+  ctx.attachments.push({ file: {}, name: "a.jpg", size: 10, url: null });
+  ctx.attachments.push({ file: {}, name: "b.jpg", size: 20, url: null });
+  ctx.openDetail("c2"); await flush();
+  check("another chat starts with no pictures", ctx.attachments.length === 0, String(ctx.attachments.length));
+  ctx.openDetail("c1"); await flush();
+  check("back on the first chat its two pictures are back", ctx.attachments.length === 2 && ctx.attachments[0].name === "a.jpg", String(ctx.attachments.length));
+  ctx.closeDetail(); ctx.openDetail("c1"); await flush();
+  check("leaving to the list and coming back keeps them too", ctx.attachments.length === 2, String(ctx.attachments.length));
+
   // 9. a note instead of the box
   sendState = { show: "note", note: "Prompting isn't enabled for main.", sub: "Enable it on the Mac:", cmd: "prompting enable main" };
   ctx.pollDetail(); await flush();

@@ -705,6 +705,19 @@ function renderAttachments() {
 
 function clearAttachments() { attachments.forEach(dropUrl); attachments = []; renderAttachments(); }
 
+// Pictures waiting to go belong to a chat: leaving it puts them aside, opening it brings them back
+// (kept in this page's memory, so a full reload of the page still empties them).
+var attachmentsBy = {};
+function stashAttachments(id) {
+  if (id !== null) { if (attachments.length) attachmentsBy[id] = attachments; else delete attachmentsBy[id]; }
+  attachments = [];
+  renderAttachments();
+}
+function restoreAttachments(id) {
+  attachments = attachmentsBy[id] || [];
+  renderAttachments();
+}
+
 function addAttachments(files) {
   (files || []).forEach(function (f) {
     if (attachments.length >= 3) { showToast("3 pictures at most in one message."); return; }
@@ -773,6 +786,7 @@ function sendMessage() {
     draftWasSaved = false;
     (lastData.chats || []).forEach(function (c) { if (c.id === id) c.draft = null; });
     clearAttachments();
+    delete attachmentsBy[id];
     if (openId === id) el("compose-text").value = "";
     if (openId === id) { lastSend = Object.assign({}, lastSend, { can: false }); renderComposer(lastSend); }
     pollDetail(); pollState();
@@ -905,14 +919,14 @@ function pollDetail() {
 }
 
 function openDetail(id) {
-  if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; }
+  if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; stashAttachments(openId); }
   openId = id;
   expandedIds = new Set();
   openSteps = new Set();
   renderDetail.curId = null;
   lastSend = null; lastDetail = null;
   draftWasSaved = false;
-  clearAttachments();
+  restoreAttachments(id);
   // drafts kept on the Mac fill the box when the chat arrives; an older server: this phone's copy
   el("compose-text").value = draftsOnMac ? "" : (drafts[id] || "");
   el("composer").hidden = true; setComposing(false);
@@ -929,12 +943,11 @@ function openDetail(id) {
 }
 
 function closeDetail() {
-  if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; }
+  if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; stashAttachments(openId); }
   openId = null;
   tucked = false;
   lastSend = null; lastDetail = null;
   draftWasSaved = false;
-  clearAttachments();
   el("composer").hidden = true; setComposing(false);
   el("detail").hidden = true;
   el("list").hidden = false;
