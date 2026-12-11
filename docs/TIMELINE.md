@@ -202,10 +202,30 @@ they were noted. "Now → next" at the bottom is where things stand.
   - A new test has the phone and the add-on work on the same folders file, both ways, so a
     format change on either side gets caught.
 
+### Phase 23: the phone's new look, drafts and screenshots (11 Dec)
+- **Decided, from renders:** a calmer look (true black, 16px text, 48px targets, colour only for
+  state), with what needs you first on the home screen, and the Approvals and Prompting switches
+  moved off the bottom bar into one button at the top.
+- **Built:**
+  - Home: the workspace's name, "N commands need you" in amber, then each waiting command with a
+    countdown and a green tick and red cross that answer it at once. Then what's working, then
+    the folders.
+  - Each chat shows one status line in its colour instead of tags. A chat Kiro finished stays
+    green ("New reply") until it is opened on the phone (`seen.json`).
+  - Drafts typed on the phone are kept on the Mac (`drafts.json`) and deleted once sent. The
+    message box is violet while a draft waits, and a Drafts filter lists them.
+  - The header button shows On, Off or View only and opens that workspace's switches. Log out
+    sits in the side menu.
+  - The approval sheet names the chat and workspace, shows the whole command, Kiro's own line
+    about it, and the time left before it asks on the laptop.
+  - A turn's steps fold into one line in the chat view.
+  - Screenshots (PNG, JPG, WebP) go with a message. They are saved in the chat's own workspace,
+    in `.kiro-phone-uploads/` (which git leaves out), and the message names them.
+  - The off-network key box fits narrow phones.
 ### Now → next
-- **Now:** viewing, per-workspace approvals, moving chats, making folders, phone alerts and
-  sending prompts work on the home Wi-Fi, on the phone's hotspot and, through the quick
-  tunnel, from any network. Anyone can set it up on their own Mac with `./setup`, and add
-  folders with `./setup --folders`.
-- **Next:** accepting Kiro's file-change reviews from the phone.
-- **Later:** new chats from the phone, a Stop button if Kiro adds one, and styling.
+- **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making
+  folders, phone alerts, drafts and sending prompts with screenshots work on the home Wi-Fi, on
+  the phone's hotspot and, through the quick tunnel, from any network. Anyone can set it up on
+  their own Mac with `./setup`, and add folders with `./setup --folders`.
+- **Next:** PDFs with a message, and accepting Kiro's file-change reviews from the phone.
+- **Later:** new chats from the phone, and a Stop button if Kiro adds one.
