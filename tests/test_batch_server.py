@@ -140,7 +140,8 @@ def part_countdown():
     out = {}
 
     def hook():
-        out["r"] = req("POST", "/hook", {"command": cmd, "session_id": SID["a1"], "cwd": projA}, timeout=130)
+        out["r"] = req("POST", "/hook", {"command": cmd, "session_id": SID["a1"], "cwd": projA,
+                                         "description": "Run the full test suite"}, timeout=130)
     t = threading.Thread(target=hook)
     t.start()
     p = None
@@ -155,6 +156,7 @@ def part_countdown():
         check("it has the seconds left, about 110", isinstance(p.get("left"), int) and 100 <= p["left"] <= 110, p)
         check("it names the chat and the workspace", p.get("chatTitle") == "chat a1" and p.get("projectName") == "projA", p)
         check("the whole command, not cut at 240", p.get("command") == cmd, len(p.get("command") or ""))
+        check("Kiro's line about the command comes too", p.get("desc") == "Run the full test suite", p.get("desc"))
         req("POST", "/api/decide", {"id": p["id"], "decision": "allow"})
     t.join(10)
     check("allowing it answers the gate", (out.get("r") or (0, {}))[1].get("action") == "allow", out)
@@ -234,6 +236,7 @@ def part_drafts():
     s, r = req("POST", "/api/draft", {"chatId": SID["a1"], "text": text})
     check("saving a draft works", s == 200 and r.get("saved") is True, (s, r))
     check("the list shows the draft's start", chat_item("a1").get("draft") == text, chat_item("a1"))
+    check("and when it was saved (newest draft first)", abs((chat_item("a1").get("draftAt") or 0) - time.time()) < 60, chat_item("a1"))
     s, d = req("GET", "/api/chat?id=" + SID["a1"])
     check("the chat has the whole draft", d.get("draft") == text, d.get("draft"))
     mode = stat.S_IMODE(os.stat(os.path.join(tmp, "drafts.json")).st_mode)

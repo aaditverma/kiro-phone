@@ -984,6 +984,7 @@ def chat_list(assigns=None, key=None):
             # green "New reply" until the phone opens the chat (a normal finish only)
             "newReply": state == "idle" and is_new_reply(c["id"], s["finish"]),
             "draft": draft_preview(drafts.get(c["id"])),   # the start of the phone's draft, or None
+            "draftAt": (drafts[c["id"]].get("at") if isinstance(drafts.get(c["id"]), dict) else None),
             "sort": (parse_ts(last_ts).timestamp() if parse_ts(last_ts) else c["mtime"]),
         })
     items.sort(key=lambda i: i["sort"], reverse=True)
@@ -1659,9 +1660,10 @@ def send_state(c):
         return dict(base, show="note", note=f"Prompting isn't enabled for {name}.",
                     sub="Enable it on the Mac:", cmd=f"prompting enable {name}")
     if not appr_on:
-        return dict(base, show="note", note=f"Approvals are off for {name}.", sub="Switch them on to send from here.")
+        return dict(base, show="note", note="Approvals and prompting are off here.",
+                    sub="Tap Off at the top to switch them on.")
     if not prompt_on:
-        return dict(base, show="note", note=f"Prompting is off for {name}.", sub="Switch it on below to send from here.")
+        return dict(base, show="note", note="Prompting is off here.", sub="Tap On at the top to switch it on.")
     if left <= 0:
         return dict(base, show="note", note=f"{PROMPT_DAILY} of {PROMPT_DAILY} used today.",
                     sub="Sending opens again tomorrow.")
@@ -1836,7 +1838,7 @@ def decide(pid, decision):
         return True
 
 
-def hook_wait(command, session_id, cwd=""):
+def hook_wait(command, session_id, cwd="", desc=""):
     """Called by the gate for one shell command. The command belongs to its chat's
     workspace; failing that, to the most specific workspace holding its folder.
     'pass' = that workspace's approvals are off, so Kiro's normal rules apply.
@@ -1872,7 +1874,8 @@ def hook_wait(command, session_id, cwd=""):
                     return "ask"
                 _apply_allow_all_locked(key, STATE.arming[key])
         STATE.pending[pid] = {"command": command, "session_id": session_id, "project": key,
-                              "created": time.time(), "event": ev, "decision": None}
+                              "created": time.time(), "event": ev, "decision": None,
+                              "desc": desc if isinstance(desc, str) else ""}
     alert_approval(c, key)   # queued: never delays the wait below
     ev.wait(HOOK_TIMEOUT)
     with STATE.lock:
@@ -1905,7 +1908,7 @@ def resolve_chat(session_id, chats):
 def pending_snapshot():
     with STATE.lock:
         return bool(active_keys()), [(k, dict(command=v["command"], session_id=v.get("session_id", ""),
-                                              project=v.get("project"), created=v["created"]))
+                                              project=v.get("project"), created=v["created"], desc=v.get("desc", "")))
                                      for k, v in sorted(STATE.pending.items(), key=lambda kv: kv[1]["created"])]
 
 
@@ -1925,6 +1928,7 @@ def state_json(chats=None):
         pend.append({"id": k, "command": mask(v["command"], 1000), "ago": ago(v["created"]),
                      "chatId": cid, "chatTitle": title, "project": v.get("project"),
                      "projectName": project_name(ppath) if ppath else "",
+                     "desc": mask(v.get("desc") or "", 200),   # Kiro's own line about the command
                      # seconds before the gate gives up on the phone and the laptop asks
                      "left": max(0, int(round(HOOK_TIMEOUT - (now - v["created"]))))})
     with STATE.lock:
@@ -2788,7 +2792,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, json.dumps(r))
         if path == "/hook":
             action = hook_wait(str(body.get("command", "")), str(body.get("session_id", "")),
-                               str(body.get("cwd", "")))
+                               str(body.get("cwd", "")), str(body.get("description") or "")[:200])
             return self._send(200, json.dumps({"action": action}))
         return self._send(404, json.dumps({"error": "not found"}))
 

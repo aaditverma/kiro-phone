@@ -78,9 +78,13 @@ def main():
     if not token:
         ask("Kiro Phone: token missing")
 
+    # Kiro's own one-line description of the command, when it gives one (shown on the phone's sheet)
+    desc = tool_input.get("description") if isinstance(tool_input, dict) else None
+    desc = desc[:200] if isinstance(desc, str) else ""
+
     req = urllib.request.Request(
         f"http://127.0.0.1:{PORT}/hook",
-        data=json.dumps({"command": command, "session_id": session_id, "cwd": cwd}).encode("utf-8"),
+        data=json.dumps({"command": command, "session_id": session_id, "cwd": cwd, "description": desc}).encode("utf-8"),
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
         method="POST",
     )

@@ -188,7 +188,7 @@ try:
 
     s, r = req("POST", "/api/prompting", {"project": keyA, "on": True})
     check("Prompting stays off while approvals are off", r.get("on") is False, r)
-    check("the box says approvals are off", "Approvals are off" in (send_state("a1").get("note") or ""), send_state("a1"))
+    check("the box says approvals are off", "Approvals and prompting are off" in (send_state("a1").get("note") or ""), send_state("a1"))
     s, r = req("POST", "/api/approvals", {"project": keyA, "on": True})
     check("approvals on (main workspace)", r.get("on") is True, r)
     check("enabled but switched off: a note to switch it on",
