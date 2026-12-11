@@ -838,16 +838,16 @@ function splitAttached(s) {
 function isApproval(it) { return it.who === "act" && /^asked to approve /.test(it.text || ""); }
 
 function messageEl(it) {
-  var m = text("div", "msg " + it.who);
+  var m = text("div", "msg " + it.who + (it.who === "you" && it.phone ? " sent-phone" : ""));
   if (it.who === "you" || it.who === "kiro") {
+    // who spoke: a star for Kiro, a dot for you (blue when it came from the phone), the name in bold
     var meta = text("div", "meta");
-    if (it.who === "you" && it.phone) {
-      var who = text("span", null, "You \u00B7 ");
-      who.appendChild(text("span", "phone", "from your phone"));
-      meta.appendChild(who);
-    } else {
-      meta.appendChild(text("span", null, it.who === "you" ? "You" : "Kiro"));
-    }
+    var who = text("span", "who");
+    var mark = text("span", "mark"); mark.setAttribute("aria-hidden", "true");
+    who.appendChild(mark);
+    who.appendChild(text("span", "name", it.who === "you" ? "You" : "Kiro"));
+    if (it.who === "you" && it.phone) { who.appendChild(document.createTextNode(" ")); who.appendChild(text("span", "phone", "from your phone")); }
+    meta.appendChild(who);
     meta.appendChild(text("span", null, it.ago || ""));
     m.appendChild(meta);
     var parts = it.who === "you" ? splitAttached(it.text || "") : { text: it.text || "", files: [] };

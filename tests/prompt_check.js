@@ -205,7 +205,7 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
 
   // 10. "from your phone"
   const metas = byId.timeline.children.map((m) => (m.children[0] ? m.children[0].children[0].textContent : ""));
-  check("a phone message is labelled", metas[2] === "You \u00B7 from your phone", JSON.stringify(metas));
+  check("a phone message is labelled", metas[2] === "You from your phone", JSON.stringify(metas));
   check("other messages are not", metas[0] === "You" && metas[1] === "Kiro", JSON.stringify(metas));
 
   // 11. back to the list: the box goes away
