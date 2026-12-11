@@ -774,7 +774,6 @@ function sendMessage() {
     (lastData.chats || []).forEach(function (c) { if (c.id === id) c.draft = null; });
     clearAttachments();
     if (openId === id) el("compose-text").value = "";
-    showToast("Sent to the chat on your Mac");
     if (openId === id) { lastSend = Object.assign({}, lastSend, { can: false }); renderComposer(lastSend); }
     pollDetail(); pollState();
   }).catch(function (e) {

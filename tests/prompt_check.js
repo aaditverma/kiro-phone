@@ -135,7 +135,7 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   const p2 = posts[posts.length - 1] || {};
   check("Send posts the chat and the text", p2.url === "/api/prompt" && p2.body.chatId === "c1" && p2.body.text === "fix the README", JSON.stringify(p2));
   check("after it goes the box is cleared", byId["compose-text"].value === "", byId["compose-text"].value);
-  check("a toast says it went to the Mac", byId.toast.hidden === false && byId["toast-msg"].textContent.indexOf("Mac") >= 0, byId["toast-msg"].textContent);
+  check("no toast says it went to the Mac (the cleared box and the new bubble are the sign)", !byId.toast || byId.toast.hidden !== false, byId["toast-msg"] ? byId["toast-msg"].textContent : "no toast");
 
   // 6. the chat is working: Send greyed even with text
   sendState = { show: "box", can: false, hint: "Kiro is working. Send unlocks when it's done." };
