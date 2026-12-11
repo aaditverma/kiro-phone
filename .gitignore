@@ -37,6 +37,9 @@ __pycache__/
 /prompt-count.json
 /prompts-sent.json
 /ext-key
+# Which finished chats the phone has opened (New reply), and drafts typed on the phone
+/seen.json
+/drafts.json
 # The bridge extension's and the folders add-on's built packages
 /extension/*.vsix
 /session-folders/*.vsix

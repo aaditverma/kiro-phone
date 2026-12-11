@@ -423,12 +423,18 @@ def projects_list():
 
 
 def summarise(lines):
+    s = summarise_all(lines)
+    return s["label"], s["state"], s["preview"], s["activity"], s["last_ts"]
+
+
+def summarise_all(lines):
     pending = {}
     last_say = None
     last_user = None
     current_activity = None
     last_ts = None
     in_turn = False
+    finish = None   # the last turn that ended normally (New reply, until the phone opens the chat)
     for line in lines:
         try:
             row = json.loads(line)
@@ -445,6 +451,8 @@ def summarise(lines):
             in_turn = False
             pending.clear()
             current_activity = None
+            if (p.get("stopReason") or "end_turn") == "end_turn":
+                finish = row.get("id") or ((ts or "") + "|end")
         elif t == "user":
             last_user = mask(p.get("content"), 160)
         elif t == "assistant" and p.get("operationType") == "Say":
@@ -463,7 +471,56 @@ def summarise(lines):
     else:
         state = "idle"
     preview = last_say or last_user or ""
-    return label, state, preview, current_activity, last_ts
+    return {"label": label, "state": state, "preview": preview, "activity": current_activity,
+            "last_ts": last_ts, "finish": finish}
+
+
+# New reply: a chat whose last normal finish the phone hasn't opened yet shows green in the
+# list. seen.json keeps, per chat, the finished turn the phone last showed. The first time
+# (no file yet) every chat's latest finish counts as seen, so nothing old turns green.
+SEEN_FILE = os.environ.get("KIRO_PHONE_SEEN") or os.path.join(_TEST_DIR or ROOT, "seen.json")
+_SEEN_LOCK = threading.Lock()
+_SEEN = None
+
+
+def _seen_save():
+    try:
+        _atomic_write(SEEN_FILE, json.dumps({"seen": _SEEN}) + "\n")
+    except OSError:
+        pass
+
+
+def _seen_load():
+    global _SEEN
+    if _SEEN is None:
+        try:
+            d = json.load(open(SEEN_FILE, encoding="utf-8"))
+            _SEEN = dict(d.get("seen") or {}) if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            _SEEN = {}
+            for c in all_chats():
+                f = summarise_all(tail_lines(c["messages"]))["finish"]
+                if f:
+                    _SEEN[c["id"]] = f
+            _seen_save()
+    return _SEEN
+
+
+def mark_seen(chat_id, finish):
+    if not finish:
+        return
+    with _SEEN_LOCK:
+        seen = _seen_load()
+        if seen.get(chat_id) != finish:
+            seen[chat_id] = finish
+            _seen_save()
+
+
+def is_new_reply(chat_id, finish):
+    if not finish:
+        return False
+    with _SEEN_LOCK:
+        return _seen_load().get(chat_id) != finish
 
 
 SAFE_TOOL_LABELS = {
@@ -755,7 +812,8 @@ def chat_list(assigns=None, key=None):
             need[c["id"]] = need.get(c["id"], 0) + 1
     items = []
     for c in chats:
-        label, state, preview, activity, last_ts = summarise(tail_lines(c["messages"]))
+        s = summarise_all(tail_lines(c["messages"]))
+        label, state, preview, activity, last_ts = s["label"], s["state"], s["preview"], s["activity"], s["last_ts"]
         n = need.get(c["id"], 0)
         if n:  # a command from this chat is waiting on the phone -> needs you
             state = "waiting"
@@ -775,6 +833,8 @@ def chat_list(assigns=None, key=None):
             "ago": ago(when),
             "folderId": assigns.get(c["id"]),
             "needs": n,
+            # green "New reply" until the phone opens the chat (a normal finish only)
+            "newReply": state == "idle" and is_new_reply(c["id"], s["finish"]),
             "sort": (parse_ts(last_ts).timestamp() if parse_ts(last_ts) else c["mtime"]),
         })
     items.sort(key=lambda i: i["sort"], reverse=True)
@@ -797,7 +857,8 @@ def chat_detail(chat_id):
     if cached and cached[0] == (mtime, len(sent)):
         return cached[1]
     lines = all_lines(target["messages"])
-    label, state, _, activity, last_ts = summarise(lines)
+    summ = summarise_all(lines)
+    label, state, activity, last_ts = summ["label"], summ["state"], summ["activity"], summ["last_ts"]
     timeline = []
     si = 0
     for line in lines:
@@ -843,6 +904,7 @@ def chat_detail(chat_id):
         # so a link from an alert can switch the phone to this chat's workspace
         "project": target["projKey"],
         "projectName": project_name(target["projPath"]) if target["projPath"] else "No workspace",
+        "finish": summ["finish"],   # the phone has this chat open: its last finish is seen
     }
     _detail_cache[chat_id] = ((mtime, len(sent)), detail)
     return detail
@@ -2381,6 +2443,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if detail is None:
                 return self._send(404, json.dumps({"error": "not found"}))
             c = next((x for x in all_chats() if x["id"] == detail["id"]), None)
+            mark_seen(detail["id"], detail.get("finish"))   # opened on the phone: no longer a New reply
             detail = dict(detail, send=send_state(c) if c else {"show": "none"})
             return self._send(200, json.dumps(detail))
         if path == "/api/state":

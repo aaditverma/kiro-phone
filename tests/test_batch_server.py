@@ -161,11 +161,37 @@ def part_countdown():
     req("POST", "/api/approvals", {"project": keyA, "on": False})
 
 
+# ---- 2. New reply: green until the phone opens the chat ----
+def part_new_reply():
+    check("before anything: a1's old answer is not a new reply", chat_item("a1").get("newReply") is False, chat_item("a1"))
+    check("seen.json written on first use", os.path.exists(os.path.join(tmp, "seen.json")))
+    write_rows("a1", turn("Second answer."))
+    check("a new answer turns a1 green", chat_item("a1").get("newReply") is True, chat_item("a1"))
+    s, d = req("GET", "/api/chat?id=" + SID["a1"])
+    check("opening a1 on the phone works", s == 200 and d.get("id") == SID["a1"], s)
+    check("after opening it, a1 is no longer a new reply", chat_item("a1").get("newReply") is False, chat_item("a1"))
+    write_rows("a1", turn("Stopped.", "cancelled"))
+    check("a turn you stopped doesn't turn it green", chat_item("a1").get("newReply") is False, chat_item("a1"))
+    write_rows("a1", turn("Broke.", "error"))
+    check("a turn that hit an error doesn't either", chat_item("a1").get("newReply") is False, chat_item("a1"))
+    check("a2 has never answered: not green", chat_item("a2").get("newReply") is False, chat_item("a2"))
+    write_rows("a2", [row("turn_start"), row("assistant", operationType="Say", content="Working on it.")])
+    check("a2 mid-turn is Working, not green", chat_item("a2").get("state") == "working" and chat_item("a2").get("newReply") is False,
+          chat_item("a2"))
+    write_rows("a2", [row("turn_end", stopReason="end_turn")])
+    check("a2's first finish turns it green", chat_item("a2").get("newReply") is True, chat_item("a2"))
+    stop()
+    check("server restarts", start())
+    check("a new reply stays green across a restart", chat_item("a2").get("newReply") is True, chat_item("a2"))
+    check("and a seen one stays seen", chat_item("a1").get("newReply") is False, chat_item("a1"))
+
+
 #@@MORE_PARTS@@
 
 try:
     check("server starts", start())
     part_countdown()
+    part_new_reply()
     #@@MORE_CALLS@@
 finally:
     stop()
