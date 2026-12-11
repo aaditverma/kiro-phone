@@ -38,7 +38,6 @@ var lastDetail = null;    // the open chat, as last shown
 var pendingAt = Date.now();  // when `pending` arrived; each one's `left` counts down from then
 var countdowns = [];      // the Needs you cards' timers, ticked every second
 var sending = false;      // a message is on its way to the Mac
-var composeError = "";    // why the last Send didn't go (shown under the box)
 var lastSend = null;      // the open chat's send state from the server
 
 var projectKey = loadProjectKey();
