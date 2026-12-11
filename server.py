@@ -43,7 +43,7 @@ import urllib.error
 import urllib.request
 import zlib
 from datetime import datetime, timezone
-from urllib.parse import urlparse, parse_qs, quote
+from urllib.parse import urlparse, parse_qs, quote, unquote
 
 HOME = os.path.expanduser("~")
 # The app runs from the folder this file is in: ~/kiro-phone in the README, or
@@ -575,6 +575,99 @@ def drop_draft(chat_id):
 
 def draft_preview(d):
     return " ".join(str(d.get("text") or "").split())[:80] if isinstance(d, dict) else None
+
+
+# Screenshots sent with a message from the phone. Kiro's prompt command takes text only, but its
+# chats open pictures with their file reader, so a picture is saved inside the chat's own
+# workspace (reading outside it would ask on the laptop), in a folder git leaves out, and the
+# message names it. PNG, JPEG or WebP only, told by their first bytes; 10 MB at most.
+UPLOAD_DIR = ".kiro-phone-uploads"
+UPLOAD_MAX = int(os.environ.get("KIRO_PHONE_UPLOAD_MAX", str(10 * 1024 * 1024)))
+UPLOAD_FILES_MAX = 3
+_UPLOAD_PATH = re.compile(r"\.kiro-phone-uploads/[^/\\]+\.(png|jpg|webp)")
+
+
+def sniff_image(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def upload_name(raw):
+    """A safe, readable name from the phone's file name: no folders, at most 50 characters, and no
+    unbroken run of 20+ letters and digits (the chat view hides those as token-like)."""
+    base = os.path.splitext(os.path.basename(str(raw or "").replace("\\", "/")))[0]
+    base = re.sub(r"[^A-Za-z0-9 .-]+", " ", base)
+    base = re.sub(r"([A-Za-z0-9.-]{20})(?=[A-Za-z0-9.-])", r"\1 ", base)
+    base = " ".join(base.split()).strip(" .-")[:50].strip(" .-")
+    return base or "screenshot"
+
+
+def upload_folder(c):
+    """The chat's workspace upload folder, made if needed with its own .gitignore."""
+    root = c.get("projPath") or ""
+    if not root or not os.path.isdir(root):
+        raise ValueError("This chat has no workspace folder on the Mac.")
+    d = os.path.join(root, UPLOAD_DIR)
+    if os.path.islink(d) or (os.path.exists(d) and not os.path.isdir(d)):
+        raise ValueError("The uploads folder in this workspace isn't a plain folder; nothing was saved.")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    gi = os.path.join(d, ".gitignore")
+    if not os.path.exists(gi):
+        with open(gi, "w") as f:
+            f.write("# Screenshots sent from Kiro Phone. Kept on this Mac, never committed.\n*\n")
+    return d
+
+
+def save_upload(chat_id, filename, data):
+    c = next((x for x in all_chats() if x["id"] == chat_id), None)
+    if c is None:
+        raise ValueError("That chat isn't on this Mac.")
+    st = send_state(c)
+    if st["show"] != "box":
+        raise ValueError(st.get("note") or "This chat can't take a message from the phone.")
+    ext = sniff_image(data)
+    if not ext:
+        raise ValueError("Only screenshots and photos (PNG, JPG or WebP) can be sent for now.")
+    d = upload_folder(c)
+    stamp, base = time.strftime("%Y-%m-%d %H%M%S"), upload_name(filename)
+    name = f"{stamp} {base}.{ext}"
+    for n in range(2, 60):
+        try:   # O_EXCL: never overwrite, and never follow a link someone left at this name
+            fd = os.open(os.path.join(d, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            name = f"{stamp} {base} {n}.{ext}"
+    else:
+        raise ValueError("Couldn't name the picture on the Mac.")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return {"ok": True, "path": UPLOAD_DIR + "/" + name, "name": name, "size": len(data)}
+
+
+def attached_text(c, files):
+    """The lines that tell the chat which pictures came with the message."""
+    files = files if isinstance(files, list) else []
+    if len(files) > UPLOAD_FILES_MAX:
+        raise ValueError(f"{UPLOAD_FILES_MAX} pictures at most in one message.")
+    if files and not c.get("projPath"):
+        raise ValueError("This chat has no workspace folder on the Mac.")
+    paths = []
+    for f in files:
+        f = str(f or "")
+        if not _UPLOAD_PATH.fullmatch(f) or ".." in f:
+            raise ValueError("Attach the pictures again.")
+        if not os.path.isfile(os.path.join(c["projPath"] or "", f)):
+            raise ValueError("A picture went missing on the Mac. Attach it again.")
+        paths.append(f)
+    if not paths:
+        return ""
+    return ("Attached from my phone (in this workspace; open them with your file reader):\n"
+            + "\n".join("- " + p for p in paths))
 
 
 SAFE_TOOL_LABELS = {
@@ -1605,12 +1698,12 @@ def sent_times(chat_id):
                   if isinstance(i, dict) and i.get("chat") == chat_id and isinstance(i.get("t"), (int, float)))
 
 
-def send_prompt(chat_id, text):
+def send_prompt(chat_id, text, files=None):
     """The phone's Send: check everything, then wait (at most PROMPT_WAIT) for the Kiro
     window that has the chat open to take it. Returns {"ok": True, "left"} or raises
-    ValueError with what to show on the phone."""
+    ValueError with what to show on the phone. `files`: pictures already uploaded for it."""
     text = (text if isinstance(text, str) else "").strip()
-    if not text:
+    if not text and not files:
         raise ValueError("Type a message first.")
     if len(text) > PROMPT_MAX_CHARS:
         raise ValueError(f"That's {len(text):,} characters; {PROMPT_MAX_CHARS:,} at most.")
@@ -1622,6 +1715,11 @@ def send_prompt(chat_id, text):
         raise ValueError(st.get("note") or "This chat can't take a message from the phone.")
     if not st["can"]:
         raise ValueError(st["hint"])
+    extra = attached_text(c, files)
+    if not text and not extra:
+        raise ValueError("Type a message first.")
+    if extra:
+        text = (text + "\n\n" + extra) if text else extra
     jid = secrets.token_hex(6)
     job = {"id": jid, "chat": c["id"], "project": c["projKey"], "path": c["projPath"], "text": text,
            "tried": set(), "offered_to": None, "offered_at": 0.0, "state": "offering", "error": None,
@@ -2434,6 +2532,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (ValueError, OSError):
             return {}
 
+    def _upload(self):
+        """POST /api/upload?chat=<id>: one picture as the body, its name in X-File-Name."""
+        chat_id = parse_qs(urlparse(self.path).query).get("chat", [""])[0]
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = 0
+        if n <= 0:
+            return self._send(400, json.dumps({"error": "No picture came through."}))
+        if n > UPLOAD_MAX:
+            if n <= 4 * UPLOAD_MAX:   # read it off the line so the phone gets the answer
+                left = n
+                while left > 0:
+                    got = self.rfile.read(min(65536, left))
+                    if not got:
+                        break
+                    left -= len(got)
+            self.close_connection = True
+            return self._send(413, json.dumps({"error": f"That picture is over {UPLOAD_MAX // (1024 * 1024)} MB."}))
+        data = self.rfile.read(n)
+        try:
+            r = save_upload(chat_id, unquote(self.headers.get("X-File-Name", "") or ""), data)
+        except ValueError as e:
+            return self._send(400, json.dumps({"error": str(e)}))
+        except OSError:
+            return self._send(500, json.dumps({"error": "Couldn't save the picture on the Mac."}))
+        return self._send(200, json.dumps(r))
+
     def _send(self, code, body, ctype="application/json", extra=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
@@ -2593,6 +2719,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(403, json.dumps({"ok": False, "error": "That isn't your sign-in token."}))
         if not self._token_ok():
             return self._send(401, json.dumps({"error": "unauthorized"}))
+        if path == "/api/upload":   # a picture's raw bytes, not JSON
+            if self._locked_out():
+                return self._send(403, json.dumps({"error": "locked"}))
+            return self._upload()
         body = self._read_body()
         # The off-network key screen posts here; allowed even while locked.
         if path == "/api/unlock":
@@ -2624,7 +2754,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # Sent only from the app's own page (same-origin JSON); the sign-in cookie
             # is SameSite=Strict, so another site can't post here as the phone.
             try:
-                r = send_prompt(str(body.get("chatId") or ""), body.get("text"))
+                r = send_prompt(str(body.get("chatId") or ""), body.get("text"), body.get("files"))
             except ValueError as e:
                 return self._send(400, json.dumps({"error": str(e)}))
             return self._send(200, json.dumps(r))

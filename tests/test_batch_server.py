@@ -77,7 +77,7 @@ make_chat("a2", 2, [row("user", content="hi")])
 env = os.environ.copy()
 env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KIRO_PHONE_CAFFEINATE="",
            KIRO_PHONE_SESSIONS=sessions, KIRO_PHONE_PORT=PORT, KIRO_PHONE_PROMPT_WAIT="4",
-           KIRO_PHONE_PROMPT_OFFER="1.5", KIRO_PHONE_BRIDGE_FRESH="3",
+           KIRO_PHONE_PROMPT_OFFER="1.5", KIRO_PHONE_BRIDGE_FRESH="3", KIRO_PHONE_UPLOAD_MAX="4000",
            KIRO_PHONE_LAYOUT=os.path.join(tmp, "layout.json"))
 srv = None
 
@@ -256,6 +256,68 @@ def part_drafts():
     check("and the chat no longer has it", d.get("draft") == "", d.get("draft"))
 
 
+# ---- 4. screenshots sent with a message ----
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 200
+JPG = b"\xff\xd8\xff\xe0" + b"\0" * 200
+WEBP = b"RIFF\0\0\0\0WEBPVP8 " + b"\0" * 200
+
+
+# A Samsung-style screenshot name, built in pieces (as one word it looks like a key to the leak check).
+SAMSUNG_NAME = "_".join(["Screenshot", "2026" + "1211", "1542" + "30", "Chrome"]) + ".png"
+
+
+def upload(name, data, filename=SAMSUNG_NAME):
+    from urllib.parse import quote
+    req("POST", "/ext/next", {"window": WIN, "folders": [projA], "ok": True}, auth="ext")   # the bridge checks in
+    return req("POST", "/api/upload?chat=" + SID[name], raw=data,
+               headers={"Content-Type": "application/octet-stream", "X-File-Name": quote(filename)})
+
+
+def part_upload():
+    up = os.path.join(projA, ".kiro-phone-uploads")
+    elsewhere = os.path.join(tmp, "elsewhere")
+    os.makedirs(elsewhere)
+    os.symlink(elsewhere, up)
+    s, r = upload("a1", PNG)
+    check("an uploads folder that is a link is refused", s == 400 and os.listdir(elsewhere) == [], (s, r))
+    os.remove(up)
+    s, r = upload("a1", PNG)
+    check("a PNG is saved", s == 200 and r.get("ok") is True, (s, r))
+    path = r.get("path") or ""
+    full = os.path.join(projA, path)
+    check("it lands in the chat's workspace, .kiro-phone-uploads/", path.startswith(".kiro-phone-uploads/") and os.path.isfile(full), path)
+    check("the file is the picture", os.path.isfile(full) and open(full, "rb").read() == PNG)
+    check("the file is private to you (0600)", os.path.isfile(full) and stat.S_IMODE(os.stat(full).st_mode) == 0o600)
+    gi = os.path.join(up, ".gitignore")
+    check("the folder tells git to leave it out", os.path.isfile(gi) and "\n*\n" in open(gi).read())
+    import re as _re
+    check("the name is readable and has no long token-like run",
+          path.endswith(".png") and "Screenshot" in path and not _re.search(r"[A-Za-z0-9_-]{24,}", path), path)
+    s2, r2 = upload("a1", JPG, "IMG_1.jpeg")
+    s3, r3 = upload("a1", WEBP, "x.webp")
+    check("JPG and WebP are taken, named by what they are", r2.get("path", "").endswith(".jpg") and r3.get("path", "").endswith(".webp"),
+          (r2, r3))
+    s, r = upload("a1", b"%PDF-1.7 not yet", "statement.pdf")
+    check("a PDF is refused for now", s == 400 and "PNG" in (r.get("error") or ""), (s, r))
+    s, r = upload("a1", PNG + b"\0" * 5000)
+    check("a picture over the limit is refused", s == 413, (s, r))
+    s, r = req("POST", "/api/upload?chat=sess_nope", raw=PNG, headers={"Content-Type": "application/octet-stream"})
+    check("an unknown chat is refused", s == 400, (s, r))
+    s, r, handed = send("a1", "why does it still show the old error?", [path])
+    check("the message with its picture is sent", s == 200 and r.get("ok") is True, (s, r))
+    check("the chat is told where the picture is",
+          bool(handed) and handed.startswith("why does it still show the old error?") and ("- " + path) in handed
+          and "Attached from my phone" in handed, handed)
+    s, r, handed = send("a1", "", [r2["path"]])
+    check("a picture alone, with no words, can be sent", s == 200 and (handed or "").startswith("Attached from my phone"), (s, r, handed))
+    for bad in (["../../etc/passwd.png"], [".kiro-phone-uploads/missing.png"], ["x.png"], [path] * 4):
+        s, r, _ = send("a1", "look", bad)
+        check("refused: " + str(bad)[:50], s == 400, (s, r))
+    req("POST", "/api/prompting", {"project": keyA, "on": False})
+    s, r = upload("a1", PNG)
+    check("with Prompting off, a picture can't be sent either", s == 400, (s, r))
+
+
 #@@MORE_PARTS@@
 
 try:
@@ -263,6 +325,7 @@ try:
     part_countdown()
     part_new_reply()
     part_drafts()
+    part_upload()
     #@@MORE_CALLS@@
 finally:
     stop()
