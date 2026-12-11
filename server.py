@@ -523,6 +523,60 @@ def is_new_reply(chat_id, finish):
         return _seen_load().get(chat_id) != finish
 
 
+# Drafts typed on the phone, kept on the Mac (drafts.json: private, git leaves it out), so a draft
+# follows the phone between home and the tunnel and between its apps. Never put in an alert, and
+# deleted once that chat's message is sent.
+DRAFTS_FILE = os.environ.get("KIRO_PHONE_DRAFTS") or os.path.join(_TEST_DIR or ROOT, "drafts.json")
+_DRAFTS_LOCK = threading.Lock()
+
+
+def _drafts_read():
+    try:
+        d = json.load(open(DRAFTS_FILE, encoding="utf-8"))
+        return dict(d.get("drafts") or {}) if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _drafts_write(drafts):
+    _atomic_write(DRAFTS_FILE, json.dumps({"drafts": drafts}) + "\n")
+    try:
+        os.chmod(DRAFTS_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def get_drafts():
+    with _DRAFTS_LOCK:
+        return _drafts_read()
+
+
+def save_draft(chat_id, text):
+    """The phone's draft for a chat. Empty text deletes it."""
+    if not chat_id or not any(c["id"] == chat_id for c in all_chats()):
+        raise ValueError("That chat isn't on this Mac.")
+    text = (text if isinstance(text, str) else "")[:PROMPT_MAX_CHARS]
+    with _DRAFTS_LOCK:
+        d = _drafts_read()
+        if text.strip():
+            d[chat_id] = {"text": text, "at": time.time()}
+        elif d.pop(chat_id, None) is None:
+            return {"ok": True, "saved": False}
+        _drafts_write(d)
+    return {"ok": True, "saved": bool(text.strip())}
+
+
+def drop_draft(chat_id):
+    with _DRAFTS_LOCK:
+        d = _drafts_read()
+        if d.pop(chat_id, None) is not None:
+            _drafts_write(d)
+
+
+def draft_preview(d):
+    return " ".join(str(d.get("text") or "").split())[:80] if isinstance(d, dict) else None
+
+
 SAFE_TOOL_LABELS = {
     "Write File", "Create File", "Edit File", "Read File", "Delete File",
     "List Directory", "Fetch URL", "Replace in File", "Append to File",
@@ -811,6 +865,7 @@ def chat_list(assigns=None, key=None):
         if c:
             need[c["id"]] = need.get(c["id"], 0) + 1
     items = []
+    drafts = get_drafts()
     for c in chats:
         s = summarise_all(tail_lines(c["messages"]))
         label, state, preview, activity, last_ts = s["label"], s["state"], s["preview"], s["activity"], s["last_ts"]
@@ -835,6 +890,7 @@ def chat_list(assigns=None, key=None):
             "needs": n,
             # green "New reply" until the phone opens the chat (a normal finish only)
             "newReply": state == "idle" and is_new_reply(c["id"], s["finish"]),
+            "draft": draft_preview(drafts.get(c["id"])),   # the start of the phone's draft, or None
             "sort": (parse_ts(last_ts).timestamp() if parse_ts(last_ts) else c["mtime"]),
         })
     items.sort(key=lambda i: i["sort"], reverse=True)
@@ -1582,6 +1638,7 @@ def send_prompt(chat_id, text):
             STATE.jobs.pop(jid, None)
     if state == "failed":
         raise ValueError(error)
+    drop_draft(c["id"])   # sent: the draft has done its job
     return {"ok": True, "left": max(0, PROMPT_DAILY - prompts_used_today())}
 
 
@@ -2444,7 +2501,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(404, json.dumps({"error": "not found"}))
             c = next((x for x in all_chats() if x["id"] == detail["id"]), None)
             mark_seen(detail["id"], detail.get("finish"))   # opened on the phone: no longer a New reply
-            detail = dict(detail, send=send_state(c) if c else {"show": "none"})
+            dr = get_drafts().get(detail["id"])
+            detail = dict(detail, send=send_state(c) if c else {"show": "none"},
+                          draft=(dr.get("text") if isinstance(dr, dict) else "") or "")
             return self._send(200, json.dumps(detail))
         if path == "/api/state":
             return self._send(200, json.dumps(state_json()))
@@ -2566,6 +2625,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # is SameSite=Strict, so another site can't post here as the phone.
             try:
                 r = send_prompt(str(body.get("chatId") or ""), body.get("text"))
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
+        if path == "/api/draft":
+            try:
+                r = save_draft(str(body.get("chatId") or ""), body.get("text"))
             except ValueError as e:
                 return self._send(400, json.dumps({"error": str(e)}))
             return self._send(200, json.dumps(r))

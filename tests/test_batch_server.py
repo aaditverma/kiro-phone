@@ -186,12 +186,83 @@ def part_new_reply():
     check("and a seen one stays seen", chat_item("a1").get("newReply") is False, chat_item("a1"))
 
 
+# sending a message the way the phone does, with a stand-in for the Kiro Phone bridge
+WIN = "winBATCH0001"
+
+
+def prompting_ready():
+    s, _ = req("POST", "/mac/prompt/enable", {"target": projA}, auth="mac")
+    req("POST", "/api/approvals", {"project": keyA, "on": True})
+    s2, r2 = req("POST", "/api/prompting", {"project": keyA, "on": True})
+    for name in ("a1", "a2"):
+        json.dump({"v": 1, "pid": os.getpid(), "clientName": "kiro-ide"},
+                  open(os.path.join(leases, SID[name] + ".lease"), "w"))
+    req("POST", "/ext/next", {"window": WIN, "folders": [projA], "ok": True}, auth="ext")
+    return s == 200 and s2 == 200 and r2.get("on") is True
+
+
+def send(name, text, files=None):
+    """POST /api/prompt in a thread; the stand-in bridge takes the job and reports it done.
+    Returns (status, reply, the text the bridge was handed)."""
+    out = {}
+    body = {"chatId": SID[name], "text": text}
+    if files is not None:
+        body["files"] = files
+
+    def run():
+        out["r"] = req("POST", "/api/prompt", body)
+    t = threading.Thread(target=run)
+    t.start()
+    job = None
+    end = time.time() + 4
+    while time.time() < end and t.is_alive():
+        s, r = req("POST", "/ext/next", {"window": WIN, "folders": [projA], "ok": True}, auth="ext")
+        if r.get("job"):
+            job = r["job"]
+            break
+        time.sleep(0.1)
+    if job:
+        req("POST", "/ext/result", {"window": WIN, "id": job["id"], "outcome": "done"}, auth="ext")
+    t.join(10)
+    s, r = out.get("r") or (0, {})
+    return s, r, (job or {}).get("text")
+
+
+# ---- 3. drafts kept on the Mac ----
+def part_drafts():
+    text = "also check the error when the alert can't be sent"
+    s, r = req("POST", "/api/draft", {"chatId": SID["a1"], "text": text})
+    check("saving a draft works", s == 200 and r.get("saved") is True, (s, r))
+    check("the list shows the draft's start", chat_item("a1").get("draft") == text, chat_item("a1"))
+    s, d = req("GET", "/api/chat?id=" + SID["a1"])
+    check("the chat has the whole draft", d.get("draft") == text, d.get("draft"))
+    mode = stat.S_IMODE(os.stat(os.path.join(tmp, "drafts.json")).st_mode)
+    check("drafts.json is private to you (0600)", mode == 0o600, oct(mode))
+    long = "word " * 1200
+    req("POST", "/api/draft", {"chatId": SID["a2"], "text": long})
+    s, d2 = req("GET", "/api/chat?id=" + SID["a2"])
+    check("a draft is cut at 4,000 characters", len(d2.get("draft") or "") == 4000, len(d2.get("draft") or ""))
+    check("the list shows at most 80 characters of it", len(chat_item("a2").get("draft") or "") <= 80, chat_item("a2").get("draft"))
+    s, r = req("POST", "/api/draft", {"chatId": SID["a2"], "text": "   "})
+    check("an emptied box deletes the draft", s == 200 and chat_item("a2").get("draft") is None, chat_item("a2"))
+    s, r = req("POST", "/api/draft", {"chatId": "sess_nope", "text": "x"})
+    check("a draft for an unknown chat is refused", s == 400, (s, r))
+    check("prompting ready for the send test", prompting_ready())
+    s, r, handed = send("a1", "please look again")
+    check("sending a1's message works", s == 200 and r.get("ok") is True, (s, r))
+    check("the bridge got the message as typed", handed == "please look again", handed)
+    check("sent: a1's draft is gone", chat_item("a1").get("draft") is None, chat_item("a1"))
+    s, d = req("GET", "/api/chat?id=" + SID["a1"])
+    check("and the chat no longer has it", d.get("draft") == "", d.get("draft"))
+
+
 #@@MORE_PARTS@@
 
 try:
     check("server starts", start())
     part_countdown()
     part_new_reply()
+    part_drafts()
     #@@MORE_CALLS@@
 finally:
     stop()
