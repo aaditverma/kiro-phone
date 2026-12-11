@@ -58,5 +58,20 @@ check("nothing changes while the keyboard is composing", input.value, "ABCD");
 handlers["key:compositionend"]();
 check("then it formats", input.value, "ABCD-");
 
+// The box fits the whole key on a narrow phone (his 11 Dec screenshot: the end was cut off).
+// Width of the 19-character key at the smallest text, against the room in the box at 360 px wide.
+const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+const rule = (css.match(/\n\s*input\s*\{([^}]*)\}/) || [])[1] || "";
+const spacing = parseFloat((rule.match(/letter-spacing:\s*([\d.]+)em/) || [])[1]);
+const size = rule.match(/font-size:\s*clamp\(\s*([\d.]+)rem\s*,\s*([\d.]+)vw\s*,\s*([\d.]+)rem\s*\)/);
+check("key box: letter-spacing at most .06em", spacing <= 0.06, true);
+check("key box: text never below 16px (no iPhone zoom)", !!size && parseFloat(size[1]) >= 1, true);
+if (size) {
+  const px = Math.max(16 * parseFloat(size[1]), Math.min(16 * parseFloat(size[3]), 3.6 * parseFloat(size[2])));
+  const keyWidth = 19 * px * (0.6 + spacing);                // monospace: about 0.6em a character
+  const room = 360 - 2 * 14 - 2 * 16 - 2 * 10 - 2;          // page, card and box padding, border
+  check("key box: the whole key fits a 360 px wide phone", keyWidth <= room, true);
+}
+
 console.log(fails.length ? "\n" + fails.length + " FAILED" : "\nALL PASSED");
 process.exit(fails.length ? 1 : 0);

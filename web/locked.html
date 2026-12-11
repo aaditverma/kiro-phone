@@ -30,11 +30,17 @@
   h1 { margin: 14px 0 6px; font-size: 1.3rem; font-weight: 650; }
   p { margin: 0 0 20px; color: var(--muted); font-size: 0.92rem; line-height: 1.45; }
   label { display: block; font-size: 0.78rem; color: var(--muted); margin: 0 0 8px; letter-spacing: .02em; }
+  /* the whole key (19 characters) must fit the box on a narrow phone: tight spacing, and text that
+     shrinks with the screen but never below 16px (smaller makes iPhone Safari zoom in on focus) */
   input {
     width: 100%; background: var(--panel-2); color: var(--text);
-    border: 1px solid var(--line); border-radius: 12px; padding: 15px 14px;
-    font-size: 1.25rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    letter-spacing: .14em; text-align: center; text-transform: uppercase;
+    border: 1px solid var(--line); border-radius: 12px; padding: 15px 10px;
+    font-size: clamp(1rem, 4.6vw, 1.25rem); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: .04em; text-align: center; text-transform: uppercase;
+  }
+  @media (max-width: 400px) {
+    body { padding-left: 14px; padding-right: 14px; }
+    .card { padding: 24px 16px; }
   }
   input:focus { outline: none; border-color: var(--accent); }
   button {
