@@ -125,7 +125,7 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   check("open chat: the box shows", byId.composer.hidden === false && byId["compose-box"].hidden === false, byId.composer.hidden);
   check("body marked composing (room for the box)", document.body.className === "composing", document.body.className);
   check("no line under the box (the page never builds a hint)", !("compose-hint" in byId));
-  check("today's count is in the header button's sheet", byId["pr-desc"].textContent.indexOf("7 left today") >= 0, byId["pr-desc"].textContent);
+  check("today's count is in the header button's sheet", byId["pr-desc"].textContent.indexOf("7 messages left today") >= 0, byId["pr-desc"].textContent);
   check("Send off while the box is empty", byId["compose-send"].disabled === true);
   type("fix the README");
   check("typing turns Send on", byId["compose-send"].disabled === false);

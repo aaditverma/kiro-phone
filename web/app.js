@@ -482,7 +482,7 @@ function section(key, name, chats) {
   var wrap = text("div", "folder");
   var isOpen = !collapsed.has(key);
   var head = text("button", "folder-head");
-  var chev = text("span", "chev" + (isOpen ? "" : " closed"), "\u203A");
+  var chev = text("span", "chev" + (isOpen ? "" : " closed"));   // drawn by the CSS
   head.appendChild(chev);
   head.appendChild(text("span", "folder-name", name));
   var gs = groupState(chats);
@@ -1114,7 +1114,7 @@ function renderControls() {
     var cur = currentProject();
     var bits = [];
     if (cur && cur.promptLeftDays) bits.push(cur.promptLeftDays);
-    if (promptLeftToday != null) bits.push(promptLeftToday + " left today");
+    if (promptLeftToday != null) bits.push(promptLeftToday + (promptLeftToday === 1 ? " message" : " messages") + " left today");
     if (bits.length) desc += " " + cap(bits.join(" \u00B7 ")) + ".";
   }
   el("pr-desc").textContent = desc;
@@ -1136,9 +1136,11 @@ function renderSheetLeft(p, count) {
   box.innerHTML = "";
   var s = secsLeft(p);
   var more = (count || 0) > 1 ? " \u00B7 " + (count - 1) + " more after this" : "";
-  if (s == null) { box.textContent = "Started " + (p.ago || "just now") + more; return; }   // a server from before the countdown
-  box.appendChild(text("span", "t", clock(s) + " left"));
-  box.appendChild(document.createTextNode(", then it asks on the laptop" + more));
+  var line = text("span", "sl-text");
+  box.appendChild(line);
+  if (s == null) { line.textContent = "Started " + (p.ago || "just now") + more; return; }   // a server from before the countdown
+  line.appendChild(text("span", "t", clock(s) + " left"));
+  line.appendChild(document.createTextNode(", then it asks on the laptop" + more));
 }
 
 function renderSheet() {
