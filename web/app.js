@@ -549,6 +549,31 @@ function renderHero(chats) {
   if (dr) parts.push(dr + (dr === 1 ? " draft" : " drafts"));
   if (!parts.length) parts.push(c || o ? chats.length + (chats.length === 1 ? " chat" : " chats") : "Nothing needs you");
   el("hero-sum").textContent = parts.join(" \u00B7 ");
+  // the small name in the header (shown once the big one scrolls away) carries the same news
+  if (openId === null) {
+    el("sub").className = "sub" + (needs.hidden ? "" : " waiting");
+    el("sub").textContent = needs.hidden ? el("hero-sum").textContent : needs.textContent;
+  }
+}
+
+// Home screen scroll: once the big name has gone under the header, the header shows the name
+// small beside the menu button, and the chips (stuck just below it) get a thin line under them.
+function updateScrolled() {
+  var top = el("top"), chips = el("chips"), hero = el("hero");
+  if (openId !== null || hero.hidden) { chips.className = "chips"; return; }
+  var past = false;
+  if (hero.getBoundingClientRect && top.getBoundingClientRect) {
+    past = hero.getBoundingClientRect().bottom <= top.getBoundingClientRect().bottom + 2;
+  }
+  top.className = "home" + (past ? " scrolled" : "");
+  chips.className = "chips" + (past ? " stuck" : "");
+}
+var scrollQueued = false;
+function onScroll() {
+  if (scrollQueued) return;
+  scrollQueued = true;
+  var run = function () { scrollQueued = false; updateScrolled(); };
+  if (window.requestAnimationFrame) window.requestAnimationFrame(run); else setTimeout(run, 16);
 }
 
 function secHead(name, cls) { return text("div", "sec-head" + (cls ? " " + cls : ""), name); }
@@ -986,6 +1011,7 @@ function closeDetail() {
   setHeading();
   renderSheet();
   if (lastData) renderList(lastData);
+  updateScrolled();
   restart(pollList, LIST_POLL);
 }
 
@@ -1113,14 +1139,29 @@ function timeLeft() {
 // grey Off, or View only. Tapping it opens the sheet with its Approvals and Prompting switches.
 function renderFooter() { renderHeaderButton(); renderControls(); }   // (the name from when they sat in a footer)
 
-function renderHeaderButton() {
+// The header button: two dots, Approvals on the left and Prompting on the right. Green when on,
+// a grey ring when off, a faint ring when the Mac hasn't enabled it. The same dots sit beside
+// the two switches in its sheet.
+function dotStates() {
+  var key = currentKey();
   var can = currentApprovable();
-  appr = can && isOn(currentKey());
-  var state = !can ? "view" : (appr ? "on" : "off");
-  el("hbtn").className = "hbtn " + state;
-  el("hbtn-label").textContent = state === "view" ? "View only" : (appr ? "On" : "Off");
-  el("hbtn").setAttribute("aria-label", (projectName || "This workspace") + ": " +
-    (state === "view" ? "view only" : (appr ? "approvals on" : "approvals off")) + ". Opens its switches.");
+  var on = can && isOn(key);
+  var prOn = !!key && promptOnKeys.indexOf(key) >= 0;
+  var prEnabled = !!key && promptableKeys.indexOf(key) >= 0;
+  return { can: can, appr: !can ? "na" : (on ? "on" : "off"), pr: prOn ? "on" : (prEnabled && can ? "off" : "na") };
+}
+
+function renderHeaderButton() {
+  var d = dotStates();
+  appr = d.appr === "on";
+  el("hbtn").className = "hbtn " + (!d.can ? "view" : (appr ? "on" : "off"));
+  el("hdot-appr").className = "hdot " + d.appr;
+  el("hdot-pr").className = "hdot " + d.pr;
+  var say = { on: "on", off: "off", na: "not enabled on the Mac" };
+  var label = (projectName || "This workspace") + ": " + (!d.can ? "view only" :
+    "approvals " + say[d.appr] + ", prompting " + say[d.pr]) + ". Opens its switches.";
+  el("hbtn").setAttribute("aria-label", label);
+  el("hbtn").title = !d.can ? "View only" : "Approvals " + say[d.appr] + " \u00B7 Prompting " + say[d.pr];
 }
 
 function renderControls() {
@@ -1152,6 +1193,9 @@ function renderControls() {
   else if (promptLeftToday != null) desc = promptLeftToday + (promptLeftToday === 1 ? " prompt" : " prompts") + " left";
   el("pr-desc").textContent = desc;
   el("pr-label").className = "ctl-label" + (prCan || prOn ? "" : " faint");
+  var d = dotStates();
+  el("ctl-dot-appr").className = "hdot " + d.appr;
+  el("ctl-dot-pr").className = "hdot " + d.pr;
 }
 
 function openControls() {
@@ -1298,6 +1342,7 @@ el("attach-input").addEventListener("change", function () {
   input.value = "";
 });
 el("hbtn").onclick = openControls;
+if (window.addEventListener) window.addEventListener("scroll", onScroll, { passive: true });
 el("ctl-scrim").onclick = closeControls;
 el("disconnect").onclick = function () {
   // Log out: the server drops the unlock cookie; reloading lands on the key

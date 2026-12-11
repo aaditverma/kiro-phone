@@ -22,9 +22,10 @@
     <div id="sub" class="sub">this project</div>
   </div>
   <span id="conn" class="conn" title="connection"></span>
-  <!-- this workspace's Approvals and Prompting: tap for its switches -->
-  <button id="hbtn" class="hbtn view" aria-haspopup="dialog" aria-controls="ctl-sheet">
-    <span id="hbtn-dot" class="hbtn-dot"></span><span id="hbtn-label" class="hbtn-label">View only</span><span class="hbtn-chev"></span>
+  <!-- this workspace's Approvals (left dot) and Prompting (right dot), the same size as the menu
+       button: green on, grey ring off, faint ring not enabled on the Mac. Tap for its switches -->
+  <button id="hbtn" class="hbtn view" aria-haspopup="dialog" aria-controls="ctl-sheet" aria-label="Approvals and Prompting">
+    <span id="hdot-appr" class="hdot na"></span><span id="hdot-pr" class="hdot na"></span>
   </button>
 </header>
 
@@ -59,11 +60,11 @@
   <div class="ctl-head"><div id="ctl-name" class="ctl-name">Chats</div><div id="ctl-days" class="ctl-days"></div></div>
   <div id="ctl-switches">
     <div class="ctl-row">
-      <div class="ctl-text"><div id="appr-label" class="ctl-label">Approvals</div></div>
+      <div class="ctl-text"><span id="ctl-dot-appr" class="hdot na" aria-hidden="true"></span><div id="appr-label" class="ctl-label">Approvals</div></div>
       <button id="appr-switch" class="switch" role="switch" aria-checked="false" aria-labelledby="appr-label"><span class="knob"></span></button>
     </div>
     <div class="ctl-row">
-      <div class="ctl-text"><div id="pr-label" class="ctl-label">Prompting</div><div id="pr-desc" class="ctl-note"></div></div>
+      <div class="ctl-text"><span id="ctl-dot-pr" class="hdot na" aria-hidden="true"></span><div id="pr-label" class="ctl-label">Prompting</div><div id="pr-desc" class="ctl-note"></div></div>
       <button id="pr-switch" class="switch" role="switch" aria-checked="false" aria-labelledby="pr-label" disabled><span class="knob"></span></button>
     </div>
   </div>

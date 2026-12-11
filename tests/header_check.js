@@ -1,6 +1,7 @@
 // Checks the phone's header button and its sheet with web/app.js loaded headless (a small DOM
-// stub and a fake server; no browser, nothing real is touched): the button says On, Off or View
-// only for the workspace on screen; its sheet holds that workspace's Approvals switch (greyed and
+// stub and a fake server; no browser, nothing real is touched): the button's two dots (Approvals
+// left, Prompting right: on, off, or not enabled) for the workspace on screen, and the same dots
+// in its sheet; its sheet holds that workspace's Approvals switch (greyed and
 // replaced by the Mac command on a view-only one); the side menu shows On / Off / View only and
 // the days left; Log out (Disconnect before) sits at the bottom of the side menu.
 // Run: node tests/header_check.js
@@ -42,7 +43,7 @@ const localStorage = {
 };
 
 // the fake server: main (always enabled), alpha (enabled, 7 days), site (not enabled)
-const server = { on: new Set(), arming: new Set() };
+const server = { on: new Set(), arming: new Set(), promptOn: new Set(), promptable: new Set() };
 const posts = [];
 const PROJECTS = [
   { key: "mn", name: "main", chats: 21, working: 0, needs: 0, approvable: true, left: "no expiry", until: null },
@@ -50,7 +51,8 @@ const PROJECTS = [
   { key: "vo", name: "site", chats: 1, working: 0, needs: 0, approvable: false, left: null, until: null },
 ];
 const projectsNow = () => PROJECTS.map((p) => Object.assign({}, p, { on: server.on.has(p.key), arming: server.arming.has(p.key) }));
-const stateNow = () => ({ approvals: server.on.size > 0, on: Array.from(server.on), arming: Array.from(server.arming), pending: [] });
+const stateNow = () => ({ approvals: server.on.size > 0, on: Array.from(server.on), arming: Array.from(server.arming), pending: [],
+                          promptOn: Array.from(server.promptOn), promptable: Array.from(server.promptable) });
 function reply(data, status) {
   status = status || 200;
   return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) });
@@ -92,7 +94,8 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "web", "app.js"), "ut
 const flush = () => new Promise((r) => setTimeout(r, 30));
 const sw = () => byId["appr-switch"];
 const btn = () => byId.hbtn.className;
-const btnLabel = () => byId["hbtn-label"].textContent;
+const dots = () => byId["hdot-appr"].className.replace("hdot ", "") + "/" + byId["hdot-pr"].className.replace("hdot ", "");
+const sheetDots = () => byId["ctl-dot-appr"].className.replace("hdot ", "") + "/" + byId["ctl-dot-pr"].className.replace("hdot ", "");
 function row(name) {
   for (const r of byId.projects.children) {
     if (r.children[1] && r.children[1].children[0].textContent === name) return r;
@@ -114,7 +117,8 @@ function check(name, ok, info) {
   await flush();
   check("no footer: the page never builds one", !("footer" in byId) && !("appr-dot" in byId), Object.keys(byId).filter((k) => /footer|appr-dot/.test(k)).join());
   // 1. a view-only workspace, nothing on
-  check("view only: the header button says View only", btn().indexOf("view") >= 0 && btnLabel() === "View only", btn() + " / " + btnLabel());
+  check("view only: both dots are faint rings, no words", btn().indexOf("view") >= 0 && dots() === "na/na" && !("hbtn-label" in byId), btn() + " / " + dots());
+  check("view only: its label says so", /view only/.test(byId.hbtn.getAttribute("aria-label") || ""), byId.hbtn.getAttribute("aria-label"));
   byId.hbtn.onclick();
   check("tapping the button opens its sheet", sheetOpen(), byId["ctl-sheet"].className);
   check("view only: the sheet names the workspace", byId["ctl-name"].textContent === "site", byId["ctl-name"].textContent);
@@ -134,7 +138,7 @@ function check(name, ok, info) {
   ctx.pollState();
   await flush();
   check("view only + main on: switch stays off and greyed", !isOnSwitch() && sw().disabled === true, sw().className);
-  check("view only + main on: the button still says View only", btnLabel() === "View only", btnLabel());
+  check("view only + main on: the dots stay faint", dots() === "na/na", dots());
   check("side menu: main turns On", tagOf("main") === "On", tagOf("main"));
 
   // 3. tapping the greyed switch sends nothing
@@ -145,7 +149,7 @@ function check(name, ok, info) {
   // 4. an enabled workspace: its own switch
   ctx.selectProject("ab", "alpha");
   await flush();
-  check("alpha: the button says Off (grey)", btn().indexOf("off") >= 0 && btnLabel() === "Off", btn() + " / " + btnLabel());
+  check("alpha: Approvals dot a grey ring, Prompting faint (not enabled)", btn().indexOf("off") >= 0 && dots() === "off/na", btn() + " / " + dots());
   check("alpha: switch enabled and off though main is on", sw().disabled === false && !isOnSwitch(), sw().className);
   check("alpha: the days left sit beside the workspace name", byId["ctl-days"].textContent.indexOf("7 days left") >= 0, byId["ctl-days"].textContent);
   check("alpha: switches shown, no Mac command", byId["ctl-switches"].hidden === false && byId["ctl-view"].hidden === true);
@@ -155,7 +159,20 @@ function check(name, ok, info) {
   check("alpha: tap switches alpha (not main) on", last.url === "/api/approvals" && last.body.project === "ab" && last.body.on === true,
         JSON.stringify(last));
   check("alpha: switch shows on", isOnSwitch(), sw().className);
-  check("alpha: the button turns green On", btn().indexOf(" on") >= 0 && btnLabel() === "On", btn() + " / " + btnLabel());
+  check("alpha: the Approvals dot turns green", btn().indexOf(" on") >= 0 && dots() === "on/na", btn() + " / " + dots());
+  server.promptable.add("ab");
+  ctx.pollState();
+  await flush();
+  check("alpha enabled for prompting on the Mac: Prompting dot a grey ring", dots() === "on/off", dots());
+  server.promptOn.add("ab");
+  ctx.pollState();
+  await flush();
+  check("alpha Prompting on: both dots green", dots() === "on/on", dots());
+  check("the sheet shows the same dots by its switches", sheetDots() === "on/on", sheetDots());
+  check("the button's label names both", /approvals on, prompting on/.test(byId.hbtn.getAttribute("aria-label") || ""), byId.hbtn.getAttribute("aria-label"));
+  server.promptOn.delete("ab");
+  ctx.pollState();
+  await flush();
   check("side menu: alpha On, main still On", tagOf("alpha") === "On" && tagOf("main") === "On", tagOf("alpha") + "/" + tagOf("main"));
 
   // 5. arming shows in the side menu
@@ -167,7 +184,7 @@ function check(name, ok, info) {
   // 6. main works as before
   ctx.selectProject("mn", "main");
   await flush();
-  check("main: switch shows on, button On", isOnSwitch() && sw().disabled === false && btnLabel() === "On", sw().className);
+  check("main: switch shows on, Approvals dot green", isOnSwitch() && sw().disabled === false && dots() === "on/na", sw().className + " " + dots());
   check("main: no days left in its sheet", byId["ctl-days"].textContent === "", byId["ctl-days"].textContent);
   sw().onclick();
   await flush();
@@ -175,7 +192,7 @@ function check(name, ok, info) {
   check("main: tap switches main off", last2.body && last2.body.project === "mn" && last2.body.on === false, JSON.stringify(last2));
   check("main: off, alpha still on", !isOnSwitch() && tagOf("main") === "Off" && tagOf("alpha") === "On",
         sw().className + " " + tagOf("main") + "/" + tagOf("alpha"));
-  check("main: the button turns grey Off", btnLabel() === "Off", btnLabel());
+  check("main: the Approvals dot goes back to a grey ring", dots() === "off/na", dots());
 
   // 7. Log out (in the side menu) logs out, reloading to the key screen; approvals are left as they are
   server.on.add("ab");   // alpha on, so we can see Log out does NOT turn it off
