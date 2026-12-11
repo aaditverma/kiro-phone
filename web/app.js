@@ -705,6 +705,7 @@ function renderAttachments() {
     box.appendChild(c);
   });
   box.hidden = !attachments.length || el("compose-box").hidden;
+  syncComposerHeight();
 }
 
 function clearAttachments() { attachments.forEach(dropUrl); attachments = []; renderAttachments(); }
@@ -729,6 +730,17 @@ function growBox() {
   t.style.height = "auto";
   if (!t.scrollHeight) return;   // hidden: sized again when it shows
   t.style.height = (t.scrollHeight + t.offsetHeight - t.clientHeight) + "px";
+  syncComposerHeight();
+}
+
+// The chat ends where the message box starts, and moves up with it: when the box grows (more lines, a
+// picture row) or the keyboard opens, a chat that was at the bottom stays at the bottom, like WhatsApp.
+function syncComposerHeight() {
+  var c = el("composer");
+  if (!c || c.hidden || !c.offsetHeight) return;
+  var atBottom = (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - 160);
+  document.documentElement.style.setProperty("--composer-h", c.offsetHeight + "px");
+  if (atBottom && openId !== null) window.scrollTo(0, document.body.scrollHeight);
 }
 
 function addAttachments(files) {
@@ -1258,6 +1270,11 @@ el("compose-text").addEventListener("input", function () {
   draftTimer = setTimeout(function () { draftTimer = null; saveDraftNow(id, val); }, 1000);
   updateSendButton();
 });
+// the box changes height on its own too (a note instead of the box, text wrapping, the keyboard)
+if (typeof ResizeObserver !== "undefined" && el("composer") && el("composer").nodeType === 1) new ResizeObserver(syncComposerHeight).observe(el("composer"));
+if (window.addEventListener) window.addEventListener("resize", syncComposerHeight);
+if (window.visualViewport) window.visualViewport.addEventListener("resize", syncComposerHeight);
+
 function openPicker() {
   if (sending || attachments.length >= 3) { if (attachments.length >= 3) showToast("3 pictures at most in one message."); return; }
   if (el("attach-input").click) el("attach-input").click();
