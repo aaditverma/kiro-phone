@@ -162,7 +162,7 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   ctx.openDetail("k1"); await flush();
   const tl = byId.timeline.children;
   const steps = find(byId.timeline, "steps");
-  check("two steps fold into one line", steps.length === 2 && steps[0].textContent === "Ran 2 steps \u00B7 tap to see them", steps.map((s) => s.textContent).join(" | "));
+  check("two steps fold into one line", steps.length === 2 && steps[0].textContent === "Ran 2 steps", steps.map((s) => s.textContent).join(" | "));
   check("the live one shows the newest step", steps[1].className.indexOf("live") >= 0 && steps[1].textContent === "Running the tests \u00B7 1 step so far",
         steps[1].textContent);
   check("an approval stays in view", find(byId.timeline, "wait").length === 1 && find(byId.timeline, "wait")[0].textContent === "Asked to approve a command");

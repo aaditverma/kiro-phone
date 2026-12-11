@@ -218,7 +218,7 @@ they were noted. "Now → next" at the bottom is where things stand.
     sits in the side menu.
   - The approval sheet names the chat and workspace, shows the whole command, Kiro's own line
     about it, and the time left before it asks on the laptop.
-  - A turn's steps fold into one line in the chat view.
+  - A turn's steps fold into one quiet line in the chat view, with no box around it.
   - Screenshots (PNG, JPG, WebP) go with a message. They are saved in the chat's own workspace,
     in `.kiro-phone-uploads/` (which git leaves out), and the message names them.
   - The off-network key box fits narrow phones.

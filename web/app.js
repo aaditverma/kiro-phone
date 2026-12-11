@@ -837,10 +837,9 @@ function stepsBlock(group, live) {
   var t = text("span", "st-text");
   if (live) {
     t.appendChild(text("span", "st-lead", cap(group[n - 1].text || "working")));
-    t.appendChild(document.createTextNode(" \u00B7 " + n + (n === 1 ? " step so far" : " steps so far")));
+    t.appendChild(text("span", "st-count", " \u00B7 " + n + (n === 1 ? " step so far" : " steps so far")));
   } else {
     t.appendChild(text("span", "st-lead", "Ran " + n + (n === 1 ? " step" : " steps")));
-    t.appendChild(document.createTextNode(open ? "" : " \u00B7 tap to see " + (n === 1 ? "it" : "them")));
   }
   btn.appendChild(t);
   btn.appendChild(text("span", "steps-chev"));
