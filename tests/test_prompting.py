@@ -75,7 +75,7 @@ env = os.environ.copy()
 env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KIRO_PHONE_CAFFEINATE="",
            KIRO_PHONE_SESSIONS=sessions, KIRO_PHONE_PORT=PORT, KIRO_PHONE_EXPIRY_CHECK="1",
            KIRO_PHONE_PROMPT_WAIT="4", KIRO_PHONE_PROMPT_OFFER="1.5", KIRO_PHONE_BRIDGE_FRESH="3",
-           KIRO_PHONE_PROMPT_DAILY="10",   # the checks below count to 10; the real limit is 50
+           KIRO_PHONE_PROMPT_DAILY="10",   # the checks below count to 10; the real limit is 100
            KIRO_PHONE_LAYOUT=os.path.join(tmp, "layout.json"))
 srv = None
 
@@ -167,7 +167,7 @@ def count_file():
 
 
 src = open(os.path.join(APP, "server.py"), encoding="utf-8").read()
-check("the real daily limit is 50", 'KIRO_PHONE_PROMPT_DAILY", "50"' in src)
+check("the real daily limit is 100", 'KIRO_PHONE_PROMPT_DAILY", "100"' in src)
 
 try:
     check("server starts", start())

@@ -172,7 +172,7 @@ PROMPT_SENT_FILE = os.environ.get("KIRO_PHONE_PROMPT_SENT") or os.path.join(_TES
 EXTKEY_FILE = os.environ.get("KIRO_PHONE_EXTKEY") or os.path.join(_TEST_DIR or ROOT, "ext-key")
 LEASES = os.environ.get("KIRO_PHONE_LEASES") or (
     os.path.join(_TEST_DIR, "session-leases") if _TEST_DIR else os.path.join(HOME, ".kiro", "session-leases"))
-PROMPT_DAILY = int(os.environ.get("KIRO_PHONE_PROMPT_DAILY", "50"))       # prompts a day, all workspaces together
+PROMPT_DAILY = int(os.environ.get("KIRO_PHONE_PROMPT_DAILY", "100"))       # prompts a day, all workspaces together
 PROMPT_MAX_CHARS = 4000
 PROMPT_WAIT = float(os.environ.get("KIRO_PHONE_PROMPT_WAIT", "15"))       # seconds for a window to take a prompt
 PROMPT_OFFER = float(os.environ.get("KIRO_PHONE_PROMPT_OFFER", "5"))      # one window's turn before the next

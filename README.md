@@ -100,7 +100,7 @@ cd ~/kiro-phone && ./setup --alerts default && kill $(lsof -tiTCP:8787 -sTCP:LIS
 **8. Optional: send prompts from the phone.** A message box under an open chat sends your text
 into that chat on the Mac, as if you had typed it there. It works only in chats a Kiro window has
 open, only while the chat isn't working, and only where the workspace's approvals are on, so its
-commands still come to your phone. 50 a day. First install the small Kiro extension that hands the
+commands still come to your phone. 100 a day. First install the small Kiro extension that hands the
 message to Kiro:
 
 ```bash
