@@ -109,8 +109,8 @@ cd ~/kiro-phone && kiro --install-extension "$(python3 extension/build.py)"
 
 **(you)** Then reload each Kiro window when no chat in it is working: Cmd+Shift+P →
 "Developer: Reload Window". Enable a workspace for prompting (7 days unless you say otherwise, at
-most 30; every workspace needs this, the main one too), then switch Prompting on from the phone's
-footer, next to Approvals:
+most 30; every workspace needs this, the main one too), then switch Prompting on from the phone:
+tap the On / Off button at the top right, then the Prompting switch:
 
 ```bash
 ~/kiro-phone/prompting enable <name> [--days N]
