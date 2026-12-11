@@ -17,6 +17,7 @@ Privacy follows the other-chats rules: your messages, the assistant's replies
 token-like strings masked.
 """
 import atexit
+import errno
 import hashlib
 import html
 import hmac
@@ -34,6 +35,7 @@ import ssl
 import string
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -44,14 +46,24 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs, quote
 
 HOME = os.path.expanduser("~")
-ROOT = os.environ.get("KIRO_PHONE_ROOT") or os.path.join(HOME, "kiro-phone")
+# The app runs from the folder this file is in: ~/kiro-phone in the README, or
+# wherever it was cloned. KIRO_PHONE_ROOT points it at another folder (tests do).
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+STD_DIR = os.path.join(HOME, "kiro-phone")   # the README's folder
+ROOT = os.environ.get("KIRO_PHONE_ROOT") or APP_DIR
 WEB = os.path.join(ROOT, "web")
 SESSIONS = os.environ.get("KIRO_PHONE_SESSIONS") or os.path.join(HOME, ".kiro", "sessions")
-TOKEN_FILE = os.path.join(ROOT, "token")
+TOKEN_FILE = os.environ.get("KIRO_PHONE_TOKEN_FILE") or os.path.join(ROOT, "token")
 LAYOUT = os.environ.get("KIRO_PHONE_LAYOUT") or os.path.join(
     HOME, "Library", "Application Support", "Kiro", "User",
     "globalStorage", "local.kiro-session-folders", "layout.json")
-PORT = int(os.environ.get("KIRO_PHONE_PORT", "8787"))
+# Where Kiro keeps extensions: the Session Folders extension is looked for here.
+EXTENSIONS_DIR = os.environ.get("KIRO_PHONE_EXTENSIONS") or os.path.join(HOME, ".kiro", "extensions")
+# Kiro itself, for its version number (Kiro Phone reads Kiro's own files, so a Kiro
+# update can change what it relies on). The phone notes a version other than TESTED_KIRO.
+KIRO_APPS = [p for p in [os.environ.get("KIRO_PHONE_KIRO_APP")] if p] or [
+    "/Applications/Kiro.app", os.path.join(HOME, "Applications", "Kiro.app")]
+TESTED_KIRO = "1.6.42"
 
 # --- remote-approval engine config (paths overridable for testing) ---
 # A test that points KIRO_PHONE_PERM at a temp file gets every other writable path
@@ -70,12 +82,33 @@ MACKEY_FILE = os.environ.get("KIRO_PHONE_MACKEY") or os.path.join(_TEST_DIR or R
 LOCAL_FILE = os.environ.get("KIRO_PHONE_LOCAL") or os.path.join(_TEST_DIR or ROOT, "local.json")
 
 
-def _main_workspace():
+def _local():
+    """local.json as a dict: {} when there's none or it can't be read. Besides
+    "main_workspace" it can hold "port" (a number) and "alerts_open_in"
+    ("chrome", the default, or "default" for the phone's default browser)."""
     try:
         with open(LOCAL_FILE, encoding="utf-8") as f:
-            p = json.load(f).get("main_workspace")
-    except (OSError, ValueError, AttributeError):
-        return ""
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+LOCAL = _local()
+
+
+def _local_port():
+    p = LOCAL.get("port")
+    if isinstance(p, int) and not isinstance(p, bool) and 1024 <= p <= 65535:
+        return p
+    return 8787
+
+
+PORT = int(os.environ.get("KIRO_PHONE_PORT") or _local_port())
+
+
+def _main_workspace():
+    p = LOCAL.get("main_workspace")
     if not isinstance(p, str) or not p.strip():
         return ""
     return os.path.expanduser(p).rstrip("/") or "/"
@@ -111,7 +144,10 @@ QUIET_MIN = float(os.environ.get("KIRO_PHONE_QUIET_MIN", "20"))      # mid-turn 
 NOTIFY_POLL = float(os.environ.get("KIRO_PHONE_NOTIFY_POLL", "5"))   # seconds between checks of the chats
 # Tapping an alert opens Chrome by name (not the phone's default browser).
 # "" opens the default browser instead.
-OPEN_IN = os.environ.get("KIRO_PHONE_OPEN_IN", "googlechrome://navigate?url=")
+_OPEN_IN_LOCAL = {"chrome": "googlechrome://navigate?url=", "default": ""}
+OPEN_IN = os.environ.get("KIRO_PHONE_OPEN_IN",
+                         _OPEN_IN_LOCAL.get(str(LOCAL.get("alerts_open_in") or "chrome").lower(),
+                                            "googlechrome://navigate?url="))
 # The Cloudflare quick tunnel (remote/tunnel.sh) reports its address on its local
 # status page. The server checks it, keeps the last one in TUNNEL_FILE, and alerts
 # the phone when it changes. While the tunnel is up, alert taps open the tunnel
@@ -148,8 +184,25 @@ ALLOW_ALL_YAML = "rules:\n  - capability: all\n    effect: allow\n"
 HOOK_TIMEOUT = 110   # seconds the gate waits for a phone decision before falling back to a laptop prompt
 # The hook runs this on every tool call. The sh wrapper is a near-instant no-op
 # while Approvals is off (just a file-exists test), and only then execs the gate.
-HOOK_COMMAND = ('sh -c \'f="$HOME/kiro-phone/approvals.on"; '
+# It names this app's own flag file and gate, so it works from any folder.
+
+
+def _sh_word(s):
+    """s as a double-quoted sh word."""
+    return '"' + re.sub(r'([\\"$`])', r"\\\1", s) + '"'
+
+
+def _hook_command(flag, gate):
+    if (flag == os.path.join(ROOT, "approvals.on") and gate == os.path.join(ROOT, "gate.py")
+            and os.path.realpath(ROOT) == os.path.realpath(STD_DIR)):
+        # The README's folder: the same command as always, so the hook file stays as it was.
+        return ('sh -c \'f="$HOME/kiro-phone/approvals.on"; '
                 '[ -f "$f" ] && exec python3 "$HOME/kiro-phone/gate.py" || exit 0\'')
+    script = f'f={_sh_word(flag)}; [ -f "$f" ] && exec python3 {_sh_word(gate)} || exit 0'
+    return "sh -c '" + script.replace("'", "'\\''") + "'"
+
+
+HOOK_COMMAND = _hook_command(FLAG_FILE, os.path.join(ROOT, "gate.py"))
 HOOK_JSON = {
     "version": "v1",
     "hooks": [{
@@ -458,6 +511,46 @@ def rel(path):
 
 def project_key():
     return MAIN_KEY
+
+
+def folders_available():
+    """Session Folders (the Kiro extension that keeps chats in folders) is installed,
+    or its layout file exists. Without it a folder made on the phone would show only
+    on the phone, so the phone leaves its folder features out."""
+    if os.path.exists(LAYOUT):
+        return True
+    try:
+        return any(n.startswith("local.kiro-session-folders") for n in os.listdir(EXTENSIONS_DIR))
+    except OSError:
+        return False
+
+
+_KIRO_VERSION = {"at": 0.0, "value": None}
+
+
+def kiro_version():
+    """Kiro's version from its app bundle, or None when Kiro isn't found. Read again
+    every 10 minutes, since Kiro can update while this server keeps running."""
+    now = time.time()
+    if now - _KIRO_VERSION["at"] < 600:
+        return _KIRO_VERSION["value"]
+    value = None
+    for app in KIRO_APPS:
+        try:
+            with open(os.path.join(app, "Contents", "Resources", "app", "product.json"), encoding="utf-8") as f:
+                v = json.load(f).get("version")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(v, str) and v:
+            value = v
+            break
+    _KIRO_VERSION.update(at=now, value=value)
+    return value
+
+
+def kiro_info():
+    v = kiro_version()
+    return {"version": v, "tested": TESTED_KIRO, "differs": bool(v) and v != TESTED_KIRO}
 
 
 def load_folders(key=None):
@@ -2264,7 +2357,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(403, json.dumps({"error": "locked"}))
 
         if path == "/api/projects":
-            return self._send(200, json.dumps({"projects": projects_list()}))
+            return self._send(200, json.dumps({"projects": projects_list(), "kiro": kiro_info()}))
         if path == "/api/chats":
             q = parse_qs(urlparse(self.path).query)
             key = q.get("project", [None])[0] or MAIN_KEY
@@ -2272,6 +2365,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             enabled = enabled_path(key) is not None
             return self._send(200, json.dumps({
                 "chats": chat_list(assigns, key), "folders": folders,
+                "foldersAvailable": folders_available(),
                 "project": {"key": key, "approvable": enabled, "left": left_label(key) if enabled else None},
                 "state": state_json()}))
         if path == "/api/chat":
@@ -2458,6 +2552,18 @@ def lan_ip():
 
 def main():
     global TOKEN, MACKEY, EXTKEY
+    # Take the port before touching anything. If a Kiro Phone server already runs,
+    # stop here: putting rules back and deleting the flag file below would undo its
+    # approvals while its phone still showed them on.
+    try:
+        httpd = ThreadingServer(("0.0.0.0", PORT), Handler)
+    except OSError as e:
+        if e.errno == errno.EADDRINUSE:
+            sys.stderr.write(f"Kiro Phone is already running on port {PORT}, or another program uses it. "
+                             "Nothing was changed.\n")
+        else:
+            sys.stderr.write(f"Kiro Phone couldn't use port {PORT} ({e}). Nothing was changed.\n")
+        sys.exit(1)
     os.makedirs(WEB, exist_ok=True)
     TOKEN = ensure_token()
     MACKEY = ensure_mac_key()
@@ -2484,7 +2590,6 @@ def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: (restore_on_exit(), os._exit(0)))
 
-    httpd = ThreadingServer(("0.0.0.0", PORT), Handler)
     ip = lan_ip()
     print("Kiro Phone")
     print(f"  on this Mac:   http://127.0.0.1:{PORT}/?token={TOKEN}")
@@ -2496,6 +2601,11 @@ def main():
         en = ", ".join(f'{e["name"]} ({left_label(k)})' for k, e in STATE.enabled.items()) or "none"
     mw = (project_name(MAIN_PATH) + " (always enabled)") if MAIN_PATH else "none (see local.json in the README)"
     print(f"  main workspace: {mw}")
+    kv = kiro_version()
+    print(f"  Kiro: {kv or 'not found in Applications'}"
+          + ("" if not kv or kv == TESTED_KIRO else f"  (Kiro Phone was tested with {TESTED_KIRO})"))
+    if not folders_available():
+        print("  Session Folders: not installed (the phone leaves out folders)")
     print(f"  enabled from the Mac: {en}")
     print(f"  phone alerts: {'on' if ntfy_topic() else 'off (set up with: approvals notify)'}")
     with STATE.lock:

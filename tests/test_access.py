@@ -6,6 +6,7 @@ with its own temp key files on its own port. Never touches the real keys, the
 real rules, or the server on 8787."""
 import json
 import os
+import secrets
 import re
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ import urllib.request
 
 APP = os.environ.get("KP_APP") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = "8800"
-TOKEN = open(os.path.join(APP, "token")).read().strip()
+TOKEN = secrets.token_hex(24)   # this test's own sign-in token; the real one is never read
 
 fails = []
 
@@ -29,6 +30,9 @@ def check(name, ok, detail=""):
 
 
 tmp = os.path.realpath(tempfile.mkdtemp(prefix="kp-access-"))
+_tok = os.path.join(tmp, "token")
+open(_tok, "w").write(TOKEN + "\n")
+os.environ["KIRO_PHONE_TOKEN_FILE"] = _tok   # the test server, the gate and the scripts use it
 perm = os.path.join(tmp, "permissions.yaml")
 open(perm, "w").write("rules: []\n")
 mackey = os.path.join(tmp, "mac-key")

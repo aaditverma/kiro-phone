@@ -7,9 +7,13 @@
 # the 48-hour key.
 #
 # Run by the login item remote/com.kiro.phone.tunnel.plist, which restarts it if it
-# stops. Needs the cloudflared program in ~/kiro-phone (README: Away from home).
+# stops. Needs the cloudflared program in the Kiro Phone folder (README: Away from home).
 APP="$(cd "$(dirname "$0")/.." && pwd)"
-PORT="${KIRO_PHONE_PORT:-8787}"
+# The port: KIRO_PHONE_PORT, else "port" in local.json, else 8787.
+PORT="${KIRO_PHONE_PORT:-$(python3 -c 'import json,sys
+try: p = json.load(open(sys.argv[1])).get("port")
+except Exception: p = None
+print(p if isinstance(p, int) and not isinstance(p, bool) and 1024 <= p <= 65535 else 8787)' "$APP/local.json" 2>/dev/null || echo 8787)}"
 if [ ! -x "$APP/cloudflared" ]; then
   echo "cloudflared isn't in $APP (README: Away from home)." >&2
   sleep 300   # don't let the login item retry every few seconds

@@ -6,6 +6,7 @@ Never touches the real permissions file."""
 import glob
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,7 @@ HOME = os.path.expanduser("~")
 # the app folder this tests/ folder sits in (KP_APP overrides)
 APP = os.environ.get("KP_APP") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = "8798"
-TOKEN = open(os.path.join(APP, "token")).read().strip()
+TOKEN = secrets.token_hex(24)   # this test's own sign-in token; the real one is never read
 fails = []
 
 
@@ -72,6 +73,9 @@ MAIN = os.path.realpath(PROJECT).lower()   # the main workspace's key
 
 
 tmp = tempfile.mkdtemp(prefix="kp-mp-")
+_tok = os.path.join(tmp, "token")
+open(_tok, "w").write(TOKEN + "\n")
+os.environ["KIRO_PHONE_TOKEN_FILE"] = _tok   # the test server, the gate and the scripts use it
 perm = os.path.join(tmp, "permissions.yaml")
 open(perm, "w").write("rules: []\n")
 with open(os.path.join(tmp, "local.json"), "w") as f:   # the server reads it from beside KIRO_PHONE_PERM

@@ -3,6 +3,7 @@
 with the global hook install disabled. Never touches the real permissions.yaml."""
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ HOME = os.path.expanduser("~")
 APP = os.environ.get("KP_APP") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = "8799"
 BASE = f"http://127.0.0.1:{PORT}"
-TOKEN = open(os.path.join(APP, "token")).read().strip()
+TOKEN = secrets.token_hex(24)   # this test's own sign-in token; the real one is never read
 ALLOW_ALL = "rules:\n  - capability: all\n    effect: allow\n"
 ORIGINAL = "rules:\n  - capability: shell\n    match:\n      - \"echo *\"\n    effect: allow\n"
 
@@ -56,6 +57,9 @@ def wait_pending():
 
 
 tmp = os.path.realpath(tempfile.mkdtemp(prefix="kp-engine-"))
+_tok = os.path.join(tmp, "token")
+open(_tok, "w").write(TOKEN + "\n")
+os.environ["KIRO_PHONE_TOKEN_FILE"] = _tok   # the test server, the gate and the scripts use it
 PROJECT = os.path.join(tmp, "main-project")   # the main workspace, named in local.json below
 os.makedirs(PROJECT)
 MAIN = os.path.realpath(PROJECT).lower()        # its workspace key

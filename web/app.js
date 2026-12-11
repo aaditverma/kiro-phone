@@ -101,6 +101,7 @@ function attachLongPress(card, c) {
     fired = false;
     var t = e.touches[0]; sx = t.clientX; sy = t.clientY;
     timer = setTimeout(function () {
+      if (!foldersOn()) return;   // no Session Folders on the Mac: a hold does nothing
       fired = true;
       try { if (window.navigator && navigator.vibrate) navigator.vibrate(15); } catch (err) {}
       openMove(c);
@@ -112,9 +113,13 @@ function attachLongPress(card, c) {
   }, { passive: true });
   card.addEventListener("touchend", clear, { passive: true });
   card.addEventListener("touchcancel", clear, { passive: true });
-  card.oncontextmenu = function (e) { e.preventDefault(); fired = true; openMove(c); };
+  card.oncontextmenu = function (e) { e.preventDefault(); if (!foldersOn()) return; fired = true; openMove(c); };
   card.onclick = function () { if (fired) { fired = false; return; } openDetail(c.id); };
 }
+
+// The Mac has the Session Folders extension (or its layout file). A server from
+// before this check doesn't say, and counts as yes.
+function foldersOn() { return !(lastData && lastData.foldersAvailable === false); }
 
 function folderNameOf(id) {
   var folders = (lastData && lastData.folders) || [];
@@ -437,12 +442,20 @@ function renderFolders(data) {
   var byFolder = {};
   chats.forEach(function (c) { var k = c.folderId || NONE; (byFolder[k] = byFolder[k] || []).push(c); });
   var frag = document.createDocumentFragment();
+  var left = timeLeft();
+  if (!foldersOn()) {   // no Session Folders on the Mac: one plain list, no folder headings
+    list.innerHTML = "";
+    chats.forEach(function (c) { frag.appendChild(makeCard(c)); });
+    list.appendChild(frag);
+    el("sub").className = "sub";
+    el("sub").textContent = chats.length + " " + (chats.length === 1 ? "chat" : "chats") + (left ? " \u00B7 " + left : "");
+    return;
+  }
   folders.forEach(function (f) { if (byFolder[f.id] && byFolder[f.id].length) frag.appendChild(section(f.id, f.name, byFolder[f.id])); });
   if (byFolder[NONE] && byFolder[NONE].length) frag.appendChild(section(NONE, "No folder", byFolder[NONE]));
   list.innerHTML = "";
   list.appendChild(frag);
   el("sub").className = "sub";
-  var left = timeLeft();
   el("sub").textContent = chats.length + " " + (chats.length === 1 ? "chat" : "chats") + " \u00B7 " +
     (left || (folders.length + " " + (folders.length === 1 ? "folder" : "folders")));
 }
@@ -653,7 +666,18 @@ function pollProjects() {
     if (openId === null) setHeading();
     renderDrawer();
     renderFooter();
+    renderKiroNote(d.kiro);
   }).catch(function () {});
+}
+
+// A side-menu note, only when this Mac's Kiro isn't the version Kiro Phone was tested
+// with: Kiro Phone reads Kiro's own files, which a Kiro update can change.
+function renderKiroNote(k) {
+  var n = el("kiro-note");
+  if (!k || !k.differs || !k.version) { n.hidden = true; return; }
+  n.textContent = "Kiro Phone was tested with Kiro " + k.tested + ". This Mac has " + k.version +
+    ", so if something looks wrong, that may be why.";
+  n.hidden = false;
 }
 
 function renderDrawer() {

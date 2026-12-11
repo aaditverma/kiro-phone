@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Pack the Kiro Phone bridge into a .vsix (a zip) without npm. Output sits next to
-this file: kiro-phone-bridge-<version>.vsix. Install it with
-  kiro --install-extension ~/kiro-phone/extension/kiro-phone-bridge-<version>.vsix
+this file: kiro-phone-bridge-<version>.vsix, and its path is printed. The package
+carries app.json with this Kiro Phone folder, so the bridge finds the app's key and
+settings wherever the app was cloned. Install it with
+  kiro --install-extension "$(python3 extension/build.py)"
 then reload each Kiro window (Developer: Reload Window)."""
 import json
 import os
@@ -49,4 +51,5 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("extension.vsixmanifest", manifest)
     z.write(os.path.join(HERE, "package.json"), "extension/package.json")
     z.write(os.path.join(HERE, "extension.js"), "extension/extension.js")
+    z.writestr("extension/app.json", json.dumps({"appDir": os.path.dirname(HERE)}) + "\n")
 print(out)

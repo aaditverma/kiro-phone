@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Kiro Phone setup: checks this Mac and installs the login item that keeps the
+server running. Run it from anywhere; it works on the folder it's in.
+
+  ./setup                         check, then install and start the server's login item
+  ./setup --check                 only check and report; change nothing
+  ./setup --main-workspace PATH   also name a main workspace (saved in local.json)
+  ./setup --alerts chrome|default where tapping a phone alert opens (saved in local.json)
+  ./setup --port N                use another port than 8787 (saved in local.json)
+
+Safe to run again: a login item that's already set up is left alone, and settings
+already in local.json are kept unless you give a new value. It never touches your
+Kiro rules, the hook or the tunnel.
+"""
+import json
+import os
+import platform
+import plistlib
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+APP = os.path.dirname(os.path.realpath(__file__))
+HOME = os.path.expanduser("~")
+LABEL = "com.kiro.phone.server"
+AGENTS = os.environ.get("KIRO_PHONE_LAUNCHAGENTS") or os.path.join(HOME, "Library", "LaunchAgents")
+NO_LAUNCHCTL = os.environ.get("KIRO_PHONE_NO_LAUNCHCTL") == "1"   # tests: print launchctl, don't run it
+LOCAL = os.environ.get("KIRO_PHONE_LOCAL") or os.path.join(APP, "local.json")
+KIRO_APPS = ["/Applications/Kiro.app", os.path.join(HOME, "Applications", "Kiro.app")]
+EXTENSIONS = os.path.join(HOME, ".kiro", "extensions")
+LAYOUT = os.path.join(HOME, "Library", "Application Support", "Kiro", "User", "globalStorage",
+                      "local.kiro-session-folders", "layout.json")
+CHROME = ["/Applications/Google Chrome.app", os.path.join(HOME, "Applications", "Google Chrome.app")]
+
+problems = []
+
+
+def say(label, text):
+    print(f"{label:<17}{text}")
+
+
+def problem(label, text):
+    say(label, text)
+    problems.append(label)
+
+
+def tested_kiro():
+    m = re.search(r'^TESTED_KIRO = "([^"]+)"', open(os.path.join(APP, "server.py"), encoding="utf-8").read(), re.M)
+    return m.group(1) if m else "?"
+
+
+def kiro_version():
+    for app in KIRO_APPS:
+        try:
+            return json.load(open(os.path.join(app, "Contents", "Resources", "app", "product.json"))).get("version")
+        except Exception:
+            continue
+    return None
+
+
+def read_local():
+    try:
+        d = json.load(open(LOCAL, encoding="utf-8"))
+        return d if isinstance(d, dict) else None
+    except FileNotFoundError:
+        return {}
+    except Exception:
+        return None
+
+
+def args():
+    a = {"check": False, "main_workspace": None, "alerts": None, "port": None}
+    argv = sys.argv[1:]
+    i = 0
+    while i < len(argv):
+        k = argv[i]
+        if k in ("-h", "--help", "help"):
+            print(__doc__.strip())
+            sys.exit(0)
+        if k == "--check":
+            a["check"] = True
+        elif k in ("--main-workspace", "--alerts", "--port"):
+            if i + 1 >= len(argv):
+                sys.exit(f"{k} needs a value. Try: ./setup --help")
+            a[k[2:].replace("-", "_")] = argv[i + 1]
+            i += 1
+        else:
+            sys.exit(f'Unknown option "{k}". Try: ./setup --help')
+        i += 1
+    if a["alerts"] is not None and a["alerts"] not in ("chrome", "default"):
+        sys.exit('--alerts takes "chrome" or "default".')
+    if a["port"] is not None:
+        if not a["port"].isdigit() or not 1024 <= int(a["port"]) <= 65535:
+            sys.exit("--port takes a number from 1024 to 65535.")
+        a["port"] = int(a["port"])
+    return a
+
+
+def launchctl(*cmd):
+    if NO_LAUNCHCTL:
+        print("would run: launchctl " + " ".join(cmd))
+        return 0
+    return subprocess.run(["launchctl", *cmd], capture_output=True, text=True).returncode
+
+
+def loaded():
+    if NO_LAUNCHCTL:
+        return False
+    return launchctl("print", f"gui/{os.getuid()}/{LABEL}") == 0
+
+
+def healthy(port, wait=0.0):
+    end = time.time() + wait
+    while True:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            pass
+        if time.time() >= end:
+            return False
+        time.sleep(0.5)
+
+
+def main():
+    a = args()
+    change = not a["check"]
+    print(f"Kiro Phone in {APP}\n")
+
+    if platform.system() != "Darwin":
+        problem("this computer", "Kiro Phone runs on macOS only.")
+        return finish(change=False)
+    say("macOS", platform.mac_ver()[0] or "yes")
+    py = sys.version_info
+    if py < (3, 9):
+        problem("Python", f"{py.major}.{py.minor}: Kiro Phone needs Python 3.9 or later.")
+    else:
+        say("Python", f"{py.major}.{py.minor}.{py.micro}")
+
+    kv, tk = kiro_version(), tested_kiro()
+    if not kv:
+        problem("Kiro", "not found in Applications. Install the Kiro IDE first.")
+    elif kv != tk:
+        say("Kiro", f"{kv} (Kiro Phone was tested with {tk}; it reads Kiro's own files, so watch for odd behaviour)")
+    else:
+        say("Kiro", f"{kv} (tested)")
+
+    try:
+        sf = os.path.exists(LAYOUT) or any(n.startswith("local.kiro-session-folders") for n in os.listdir(EXTENSIONS))
+    except OSError:
+        sf = os.path.exists(LAYOUT)
+    say("Session Folders", "installed: chat folders show on the phone" if sf else
+        "not installed: the phone shows chats without folders")
+    say("Google Chrome", "installed" if any(os.path.isdir(p) for p in CHROME) else
+        "not installed: step 5 of the README makes the phone's QR code in Chrome; send yourself the link another private way instead")
+
+    # local.json: keep what's there, add what was asked for
+    local = read_local()
+    if local is None:
+        problem("local.json", "can't be read (it isn't valid JSON). Fix or delete it, then run ./setup again.")
+        return finish(change=False)
+    wanted = dict(local)
+    if a["main_workspace"] is not None:
+        p = os.path.expanduser(a["main_workspace"])
+        if not os.path.isdir(p):
+            problem("main workspace", f"{a['main_workspace']} isn't a folder.")
+            return finish(change=False)
+        wanted["main_workspace"] = a["main_workspace"]
+    if a["alerts"] is not None:
+        wanted["alerts_open_in"] = a["alerts"]
+    if a["port"] is not None:
+        wanted["port"] = a["port"]
+    if wanted != local:
+        if change:
+            with open(LOCAL, "w", encoding="utf-8") as f:
+                json.dump(wanted, f, indent=2)
+                f.write("\n")
+            say("local.json", "saved: " + ", ".join(f"{k} = {v}" for k, v in wanted.items()))
+        else:
+            say("local.json", "would save: " + ", ".join(f"{k} = {v}" for k, v in wanted.items()))
+    else:
+        say("local.json", ("settings: " + ", ".join(f"{k} = {v}" for k, v in local.items())) if local else
+            "none (no main workspace; alert taps open Chrome; port 8787)")
+    p = wanted.get("port")
+    port = p if isinstance(p, int) and not isinstance(p, bool) and 1024 <= p <= 65535 else 8787
+
+    # the login item
+    template = open(os.path.join(APP, "remote", f"{LABEL}.plist"), encoding="utf-8").read()
+    text = template.replace("__APP__", APP)
+    target = os.path.join(AGENTS, f"{LABEL}.plist")
+    try:
+        current = plistlib.load(open(target, "rb"))
+    except FileNotFoundError:
+        current = None
+    except Exception:
+        current = "unreadable"
+    same = isinstance(current, dict) and current == plistlib.loads(text.encode("utf-8"))
+    if current is not None and not same:
+        problem("login item", f"{target} already exists and runs Kiro Phone from somewhere else, or differently. "
+                "Left alone. To replace it, remove it first (README: Stop, remove, test), then run ./setup again.")
+    elif same and (loaded() or NO_LAUNCHCTL and healthy(port)):
+        say("login item", "already set up")
+    elif change:
+        if not same:
+            os.makedirs(AGENTS, exist_ok=True)
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(text)
+        rc = launchctl("bootstrap", f"gui/{os.getuid()}", target)
+        say("login item", "installed and started" if rc == 0 else f"written, but launchctl said {rc}: run it again, or log out and in")
+    else:
+        say("login item", f"would install {target} and start it")
+
+    if healthy(port, wait=8.0 if change and not NO_LAUNCHCTL else 0.0):
+        say("server", f"running on port {port}")
+    elif change and not NO_LAUNCHCTL:
+        problem("server", f"not answering on port {port}. See {os.path.join(APP, 'server.log')}.")
+    else:
+        say("server", f"not running on port {port}")
+    return finish(change)
+
+
+def finish(change):
+    print()
+    if problems:
+        print("Fix the lines above (" + ", ".join(problems) + "), then run ./setup again.")
+        return 1
+    if not change:
+        print("Nothing was changed.")
+        return 0
+    app = APP if APP != os.path.join(HOME, "kiro-phone") else "~/kiro-phone"
+    print("Next, the steps only you can do (README, Set up, from step 3):")
+    print("  3. In Kiro, trust each workspace you want on the phone, then reload its window.")
+    print(f'  4. Open the sign-in link on your phone:  open -na "Google Chrome" --args --incognito "$({app}/approvals link | head -1)"')
+    print("  5. Add it to your phone's home screen.")
+    print(f"  6-8. Optional: {app}/approvals enable <workspace>, {app}/approvals notify, and prompting from the phone.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

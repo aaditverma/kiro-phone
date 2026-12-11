@@ -4,8 +4,9 @@
   python3 tests/run_all.py
 
 Each test starts its own throwaway server on its own port, with temp copies of
-the rules files. None of them touches the real rules files, your keys or the
-server on 8787. Some read the real chat records: those use the main workspace
+the rules files and its own sign-in token, so they also pass on a fresh copy of
+the code. None of them touches the real rules files, your keys or the server on
+8787. The .js tests need Node.js. Some read the real chat records: those use the main workspace
 from local.json, or else the workspace with the most chats, and skip when this
 Mac has no Kiro chats. The app tested is the folder this tests/ folder sits in
 (set KP_APP to test another copy).
@@ -21,6 +22,8 @@ TESTS = [
     ("verify_ui.py", "page markup; a command tied to a real chat in the main workspace"),
     ("verify_multi.py", "every project listed; only the main workspace enabled by default"),
     ("test_workspaces.py", "weekly enable, per-workspace switch, lapse, crash, keep-awake, both gate fixes"),
+    ("test_second_copy.py", "a second server changes nothing; local.json port and alert browser; hook from any folder"),
+    ("test_setup.py", "./setup: --check changes nothing, writes local.json and the login item, leaves others alone"),
     ("test_move.py", "move a chat between folders; cross-project refused; broken/missing layout"),
     ("test_folders.py", "make a folder from the phone: same name reuses, Undo, name rules, broken layout"),
     ("test_access.py", "off-network key gate: tunnel locked until the 48h key; LAN never locked"),
@@ -33,6 +36,7 @@ TESTS = [
     ("move_check.js", "phone move sheet: long-press, folder list, Undo, toast, New folder form"),
     ("open_check.js", "an alert's link opens its chat in the right workspace, sheet up"),
     ("key_format_check.js", "key screen: a hyphen after every four characters as you type"),
+    ("general_check.js", "phone screens: no folders without Session Folders; the Kiro version note"),
 ]
 
 

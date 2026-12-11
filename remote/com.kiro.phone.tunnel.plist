@@ -13,10 +13,10 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/sh</string>
-    <string>__HOME__/kiro-phone/remote/tunnel.sh</string>
+    <string>__APP__/remote/tunnel.sh</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>__HOME__/kiro-phone</string>
+  <string>__APP__</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -24,8 +24,8 @@
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>StandardOutPath</key>
-  <string>__HOME__/kiro-phone/remote/tunnel.log</string>
+  <string>__APP__/remote/tunnel.log</string>
   <key>StandardErrorPath</key>
-  <string>__HOME__/kiro-phone/remote/tunnel.log</string>
+  <string>__APP__/remote/tunnel.log</string>
 </dict>
 </plist>

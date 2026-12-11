@@ -5,6 +5,7 @@ fake chats. Never touches the real layout.json, the real sessions, the real
 keys, or the server on 8787."""
 import json
 import os
+import secrets
 import re
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ import urllib.request
 
 APP = os.environ.get("KP_APP") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = os.environ.get("KP_FOLDERS_PORT", "8793")
-TOKEN = open(os.path.join(APP, "token")).read().strip()
+TOKEN = secrets.token_hex(24)   # this test's own sign-in token; the real one is never read
 
 fails = []
 
@@ -28,6 +29,9 @@ def check(name, ok, detail=""):
 
 
 tmp = os.path.realpath(tempfile.mkdtemp(prefix="kp-folders-"))
+_tok = os.path.join(tmp, "token")
+open(_tok, "w").write(TOKEN + "\n")
+os.environ["KIRO_PHONE_TOKEN_FILE"] = _tok   # the test server, the gate and the scripts use it
 projA = os.path.join(tmp, "projA")
 projB = os.path.join(tmp, "projB")
 os.makedirs(projA)

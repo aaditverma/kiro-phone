@@ -3,7 +3,7 @@
 Routes a command tagged with a REAL chat id from the main workspace and checks it
 ties to that chat.
 Never touches the real permissions file."""
-import glob, json, os, subprocess, sys, tempfile, time, urllib.request
+import glob, json, os, secrets, subprocess, sys, tempfile, time, urllib.request
 
 HOME = os.path.expanduser("~")
 # the app folder this tests/ folder sits in (KP_APP overrides)
@@ -39,7 +39,7 @@ if not PROJECT:
     sys.exit(0)
 MAIN = os.path.realpath(PROJECT).lower()   # the main workspace's key
 PORT = "8799"
-TOKEN = open(os.path.join(APP, "token")).read().strip()
+TOKEN = secrets.token_hex(24)   # this test's own sign-in token; the real one is never read
 fails = []
 
 def check(name, ok, detail=""):
@@ -66,6 +66,9 @@ for sj in glob.glob(os.path.join(SESSIONS, "*", "sess_*", "session.json")):
         real_id = d.get("id"); real_title = d.get("title"); break
 
 tmp = tempfile.mkdtemp(prefix="kp-ui-")
+_tok = os.path.join(tmp, "token")
+open(_tok, "w").write(TOKEN + "\n")
+os.environ["KIRO_PHONE_TOKEN_FILE"] = _tok   # the test server, the gate and the scripts use it
 perm = os.path.join(tmp, "permissions.yaml"); open(perm, "w").write("rules:\n  - capability: shell\n    match:\n      - \"echo *\"\n    effect: allow\n")
 with open(os.path.join(tmp, "local.json"), "w") as f:   # the server reads it from beside KIRO_PHONE_PERM
     json.dump({"main_workspace": PROJECT}, f)

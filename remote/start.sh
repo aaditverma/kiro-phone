@@ -13,7 +13,10 @@
 set -eu
 
 APP="$(cd "$(dirname "$0")/.." && pwd)"
-PORT="${KIRO_PHONE_PORT:-8787}"
+PORT="${KIRO_PHONE_PORT:-$(python3 -c 'import json,sys
+try: p = json.load(open(sys.argv[1])).get("port")
+except Exception: p = None
+print(p if isinstance(p, int) and not isinstance(p, bool) and 1024 <= p <= 65535 else 8787)' "$APP/local.json" 2>/dev/null || echo 8787)}"
 
 if [ -x "$APP/ngrok" ]; then NGROK="$APP/ngrok"; else NGROK="$(command -v ngrok || true)"; fi
 if [ -z "${NGROK:-}" ]; then

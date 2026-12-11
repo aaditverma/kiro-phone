@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -25,7 +26,7 @@ PORT = "8797"
 ALLOW_ALL = "rules:\n  - capability: all\n    effect: allow\n"
 ORIGINAL = "rules:\n  - capability: shell\n    effect: ask\n"
 MAIN_ORIGINAL = "rules:\n  - capability: shell\n    match:\n      - \"echo *\"\n    effect: allow\n"
-TOKEN = open(os.path.join(APP, "token")).read().strip()
+TOKEN = secrets.token_hex(24)   # this test's own sign-in token; the real one is never read
 
 fails = []
 
@@ -37,6 +38,9 @@ def check(name, ok, detail=""):
 
 
 tmp = os.path.realpath(tempfile.mkdtemp(prefix="kp-ws-"))
+_tok = os.path.join(tmp, "token")
+open(_tok, "w").write(TOKEN + "\n")
+os.environ["KIRO_PHONE_TOKEN_FILE"] = _tok   # the test server, the gate and the scripts use it
 ws_root = os.path.join(tmp, "workspaces")
 ALPHA = os.path.join(ws_root, "alpha")
 BETA = os.path.join(ALPHA, "beta")          # nested inside alpha, a workspace of its own

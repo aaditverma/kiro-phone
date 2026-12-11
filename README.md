@@ -1,42 +1,49 @@
 # Kiro Phone
 
 Watch your Mac's Kiro chats on your phone, and allow or reject the shell commands they want to
-run. For macOS and the Kiro IDE. The app is Python 3 only.
+run. For macOS and the Kiro IDE only. The app is Python 3 only (3.9 or later). Last tested with
+Kiro 1.6.42: it reads Kiro's own files, so a newer Kiro may change how it behaves, and the phone
+says so when the versions differ.
 
-Kiro can run the Terminal steps for you: after step 1, open `~/kiro-phone` in Kiro and ask it to
-set up Kiro Phone from this README. Steps marked **(you)** are clicks in Kiro, taps on your phone,
-or commands that print a secret, so do those yourself.
+Kiro can run the Terminal steps for you: after step 1, open the folder in Kiro and ask it to set
+up Kiro Phone from this README. Steps marked **(you)** are clicks in Kiro, taps on your phone, or
+commands that print a secret, so do those yourself.
+
+Any folder works. These steps use `~/kiro-phone`: if you cloned it somewhere else, use that folder
+instead.
 
 ## Set up
 
-**1. Get the code.** It must be in `~/kiro-phone`.
+**1. Get the code.**
 
 ```bash
-gh repo clone aaditverma/kiro-phone ~/kiro-phone
+git clone https://github.com/aaditverma/kiro-phone.git ~/kiro-phone
 ```
 
-**2. Optional: pick a main workspace.** It's always enabled for approvals and opens first on the
-phone.
+**2. Run setup.** It checks the Mac (Python, Kiro, Session Folders, Chrome), then installs the
+login item that starts the server now and at every login, and restarts it if it stops. Running it
+again changes nothing that's already set up.
 
 ```bash
-echo '{"main_workspace": "~/path/to/project"}' > ~/kiro-phone/local.json
+cd ~/kiro-phone && ./setup --check    # what it found; changes nothing
+./setup                               # install and start the server
 ```
 
-**3. Start the server, now and at every login.** A login item runs it and restarts it if it stops.
+Optional settings, saved in `local.json` (git leaves it out). Give them to `./setup`, or to it
+again later:
+- `--main-workspace ~/path/to/project`: a workspace that's always enabled for approvals and opens
+  first on the phone.
+- `--alerts default`: phone alert taps open the phone's default browser instead of Chrome.
+- `--port N`: another port than 8787.
 
-```bash
-sed "s|__HOME__|$HOME|g" ~/kiro-phone/remote/com.kiro.phone.server.plist > ~/Library/LaunchAgents/com.kiro.phone.server.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kiro.phone.server.plist
-sleep 3; curl -s http://127.0.0.1:8787/healthz    # prints ok
-```
+To restart the server, run `kill $(lsof -tiTCP:8787 -sTCP:LISTEN)`: it comes back by itself, with
+every workspace's approvals off. A second server started by hand stops at once and changes
+nothing.
 
-To restart it, run `kill $(lsof -tiTCP:8787 -sTCP:LISTEN)`: it comes back by itself, with every
-workspace's approvals off. Don't start a second server by hand.
-
-**4. (you) Trust your workspaces in Kiro.** Cmd+Shift+P → "Workspaces: Manage Workspace Trust". In
+**3. (you) Trust your workspaces in Kiro.** Cmd+Shift+P → "Workspaces: Manage Workspace Trust". In
 a window that was already open, then run Cmd+Shift+P → "Developer: Reload Window".
 
-**5. (you) Open it on your phone.** The phone and the Mac must be on the same network: your home
+**4. (you) Open it on your phone.** The phone and the Mac must be on the same network: your home
 Wi-Fi, or the Mac joined to your phone's hotspot. This opens the sign-in link in a private Chrome
 window. Right-click the page → "Create QR code for this page", and scan the code with your phone.
 
@@ -49,11 +56,11 @@ sign-in page asks for it. The Mac gets a different address on each network, so r
 again after you switch. A hotspot's address can change each time you turn the hotspot on. No
 access key is needed on either network.
 
-**6. (you) Add it to the home screen.**
+**5. (you) Add it to the home screen.**
 - Android: Native Alpha (Play Store), with full screen on.
 - iPhone: Safari → Share → Add to Home Screen.
 
-**7. Let other workspaces ask for approvals** (7 days unless you say otherwise, at most 30).
+**6. Let other workspaces ask for approvals** (7 days unless you say otherwise, at most 30).
 
 ```bash
 ~/kiro-phone/approvals enable <name> [--days N]
@@ -61,7 +68,7 @@ access key is needed on either network.
 ~/kiro-phone/approvals status
 ```
 
-**8. (you) Phone alerts.** Your phone buzzes the moment a command waits for you, and when a chat
+**7. (you) Phone alerts.** Your phone buzzes the moment a command waits for you, and when a chat
 finishes, asks you something, stops on an error, waits on a laptop prompt or goes quiet for 20
 minutes. Alerts only come from workspaces whose approvals are on. Tapping one opens that chat.
 They go through [ntfy](https://ntfy.sh), a free push service, and carry the workspace and chat
@@ -78,22 +85,20 @@ Instant delivery, and subscribe. Then run `approvals notify` again for a test al
 set ntfy's battery use to Unrestricted so alerts aren't delayed.
 
 Alert taps open Chrome, which needs your sign-in once per address. To use the phone's default
-browser instead, for example on an iPhone:
+browser instead, for example on an iPhone, save that and restart the server:
 
 ```bash
-/usr/libexec/PlistBuddy -c "Add :EnvironmentVariables:KIRO_PHONE_OPEN_IN string" ~/Library/LaunchAgents/com.kiro.phone.server.plist
-launchctl bootout gui/$(id -u)/com.kiro.phone.server; sleep 2
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kiro.phone.server.plist
+cd ~/kiro-phone && ./setup --alerts default && kill $(lsof -tiTCP:8787 -sTCP:LISTEN)
 ```
 
-**9. Optional: send prompts from the phone.** A message box under an open chat sends your text
+**8. Optional: send prompts from the phone.** A message box under an open chat sends your text
 into that chat on the Mac, as if you had typed it there. It works only in chats a Kiro window has
 open, only while the chat isn't working, and only where the workspace's approvals are on, so its
 commands still come to your phone. 25 a day. First install the small Kiro extension that hands the
 message to Kiro:
 
 ```bash
-cd ~/kiro-phone && python3 extension/build.py && kiro --install-extension ~/kiro-phone/extension/kiro-phone-bridge-0.1.0.vsix
+cd ~/kiro-phone && kiro --install-extension "$(python3 extension/build.py)"
 ```
 
 **(you)** Then reload each Kiro window when no chat in it is working: Cmd+Shift+P →
@@ -124,7 +129,7 @@ cd ~/kiro-phone && curl -fsSL -o cloudflared.tgz \
 **2. Start the tunnel, now and at every login.** A login item runs it and restarts it if it stops.
 
 ```bash
-sed "s|__HOME__|$HOME|g" ~/kiro-phone/remote/com.kiro.phone.tunnel.plist > ~/Library/LaunchAgents/com.kiro.phone.tunnel.plist
+cd ~/kiro-phone && sed "s|__APP__|$PWD|g" remote/com.kiro.phone.tunnel.plist > ~/Library/LaunchAgents/com.kiro.phone.tunnel.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kiro.phone.tunnel.plist
 sleep 30; ~/kiro-phone/approvals status    # "away address" shows https://something.trycloudflare.com
 ```
@@ -142,7 +147,7 @@ new one. Run it yourself: it prints the key.
 ```
 
 **4. (you) Sign in at the tunnel address,** once per address: tap the new-address alert, or open
-the away address in Chrome. Paste your sign-in link from step 5 of Set up, then type the key. The
+the away address in Chrome. Paste your sign-in link from step 4 of Set up, then type the key. The
 key screen adds the hyphens as you type.
 
 **Other routes**, if the quick tunnel doesn't suit you:

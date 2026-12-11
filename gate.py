@@ -18,7 +18,20 @@ import sys
 import urllib.request
 
 HOME = os.path.expanduser("~")
-PORT = os.environ.get("KIRO_PHONE_PORT", "8787")
+# The app's folder: the one this file is in (KIRO_PHONE_ROOT points elsewhere, for tests).
+ROOT = os.environ.get("KIRO_PHONE_ROOT") or os.path.dirname(os.path.abspath(__file__))
+
+
+def _local_port():
+    """The port from local.json ({"port": 8787}), or 8787."""
+    try:
+        p = json.load(open(os.path.join(ROOT, "local.json"), encoding="utf-8")).get("port")
+    except Exception:
+        return "8787"
+    return str(p) if isinstance(p, int) and not isinstance(p, bool) and 1024 <= p <= 65535 else "8787"
+
+
+PORT = os.environ.get("KIRO_PHONE_PORT") or _local_port()
 # Tools whose input has a "command" field that is not a shell command. Matched by
 # Kiro's exact tool name, so any other tool with a command still reaches the phone.
 NOT_SHELL = {"memory"}
@@ -57,9 +70,9 @@ def main():
     cwd = payload.get("cwd") or (tool_input.get("cwd") if isinstance(tool_input, dict) else "") or ""
     session_id = payload.get("session_id") or payload.get("sessionId") or ""
 
-    root = os.environ.get("KIRO_PHONE_ROOT") or os.path.join(HOME, "kiro-phone")
+    token_file = os.environ.get("KIRO_PHONE_TOKEN_FILE") or os.path.join(ROOT, "token")
     try:
-        token = open(os.path.join(root, "token")).read().strip()
+        token = open(token_file).read().strip()
     except OSError:
         token = ""
     if not token:

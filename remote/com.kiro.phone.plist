@@ -5,10 +5,10 @@
   No admin needed: this is a per-user LaunchAgent.
 
   Enable it ONLY after the tunnel works by hand (authtoken set, remote/start.sh
-  prints a URL your phone can open). The sed line puts your home folder in place
-  of __HOME__ below:
+  prints a URL your phone can open). Run the sed line from the Kiro Phone folder: it
+  puts that folder in place of __APP__ below:
 
-      sed "s|__HOME__|$HOME|g" ~/kiro-phone/remote/com.kiro.phone.plist > ~/Library/LaunchAgents/com.kiro.phone.plist
+      sed "s|__APP__|$PWD|g" remote/com.kiro.phone.plist > ~/Library/LaunchAgents/com.kiro.phone.plist
       launchctl load -w ~/Library/LaunchAgents/com.kiro.phone.plist
 
   Turn it off again:
@@ -23,22 +23,22 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/sh</string>
-    <string>__HOME__/kiro-phone/remote/start.sh</string>
+    <string>__APP__/remote/start.sh</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>WorkingDirectory</key>
-  <string>__HOME__/kiro-phone</string>
+  <string>__APP__</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
     <string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
   </dict>
   <key>StandardOutPath</key>
-  <string>__HOME__/kiro-phone/remote/launchd.out.log</string>
+  <string>__APP__/remote/launchd.out.log</string>
   <key>StandardErrorPath</key>
-  <string>__HOME__/kiro-phone/remote/launchd.err.log</string>
+  <string>__APP__/remote/launchd.err.log</string>
 </dict>
 </plist>

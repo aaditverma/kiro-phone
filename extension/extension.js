@@ -1,6 +1,6 @@
 'use strict';
 // Kiro Phone bridge. Runs in every Kiro window. Every 2 seconds it asks the Kiro
-// Phone server on this Mac (127.0.0.1 only, with the key in ~/kiro-phone/ext-key)
+// Phone server on this Mac (127.0.0.1 only, with the key in the app's ext-key file)
 // whether a prompt from the phone is waiting for a chat. If one is, it hands it to
 // Kiro's own "send a prompt to this chat" command and reports what Kiro did.
 //
@@ -14,8 +14,26 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const PORT = Number(process.env.KIRO_PHONE_PORT || 8787);
-const KEY_FILE = process.env.KIRO_PHONE_EXTKEY || path.join(os.homedir(), 'kiro-phone', 'ext-key');
+// The Kiro Phone folder: build.py writes it into app.json beside this file. A build
+// without app.json (0.1.0) uses ~/kiro-phone, the README's folder.
+function appDir() {
+  if (process.env.KIRO_PHONE_ROOT) return process.env.KIRO_PHONE_ROOT;
+  try {
+    const d = JSON.parse(fs.readFileSync(path.join(__dirname, 'app.json'), 'utf8')).appDir;
+    if (typeof d === 'string' && d) return d;
+  } catch (e) { /* no app.json */ }
+  return path.join(os.homedir(), 'kiro-phone');
+}
+const APP_DIR = appDir();
+function localPort() {   // {"port": 8787} in local.json, or 8787
+  try {
+    const p = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'local.json'), 'utf8')).port;
+    if (Number.isInteger(p) && p >= 1024 && p <= 65535) return p;
+  } catch (e) { /* no local.json */ }
+  return 8787;
+}
+const PORT = Number(process.env.KIRO_PHONE_PORT || localPort());
+const KEY_FILE = process.env.KIRO_PHONE_EXTKEY || path.join(APP_DIR, 'ext-key');
 const SEND = 'kiroAgent.sessions.sendPrompt';
 const POLL_MS = 2000;
 const IDLE_MS = 6000;          // while the server isn't answering
@@ -95,7 +113,7 @@ async function tick() {
   if (stopped) return;
   let wait = POLL_MS;
   try {
-    const r = await postJson('/ext/next', { window: windowId, folders: folders(), ok: haveSend, version: '0.1.0' });
+    const r = await postJson('/ext/next', { window: windowId, folders: folders(), ok: haveSend, version: '0.1.1' });
     lastSeen = Date.now();
     if (lastError) { log('connected to Kiro Phone'); lastError = ''; }
     if (r && r.job && r.job.id && r.job.chatId && typeof r.job.text === 'string') {

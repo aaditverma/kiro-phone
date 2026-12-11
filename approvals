@@ -24,8 +24,20 @@ import urllib.error
 import urllib.request
 
 HOME = os.path.expanduser("~")
-ROOT = os.environ.get("KIRO_PHONE_ROOT") or os.path.join(HOME, "kiro-phone")
-PORT = os.environ.get("KIRO_PHONE_PORT", "8787")
+# The app's folder: the one this script is in (KIRO_PHONE_ROOT points elsewhere).
+ROOT = os.environ.get("KIRO_PHONE_ROOT") or os.path.dirname(os.path.realpath(__file__))
+
+
+def _local_port():
+    """The port from local.json ({"port": 8787}), or 8787."""
+    try:
+        p = json.load(open(os.path.join(ROOT, "local.json"), encoding="utf-8")).get("port")
+    except Exception:
+        return "8787"
+    return str(p) if isinstance(p, int) and not isinstance(p, bool) and 1024 <= p <= 65535 else "8787"
+
+
+PORT = os.environ.get("KIRO_PHONE_PORT") or _local_port()
 MACKEY_FILE = os.environ.get("KIRO_PHONE_MACKEY") or os.path.join(ROOT, "mac-key")
 
 
@@ -109,7 +121,7 @@ def main(argv):
         print(call("/mac/notify", {"action": action}, timeout=90)["message"])
     elif cmd == "link":
         try:
-            token = open(os.path.join(ROOT, "token")).read().strip()
+            token = open(os.environ.get("KIRO_PHONE_TOKEN_FILE") or os.path.join(ROOT, "token")).read().strip()
         except OSError:
             fail("No token file yet. Start the Kiro Phone server once.")
         print(f"http://{lan_ip()}:{PORT}/?token={token}")

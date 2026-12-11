@@ -7,6 +7,7 @@ workspace whose approvals are off; `approvals notify off` and back on."""
 import http.server
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,7 @@ from datetime import datetime, timezone
 
 APP = os.environ.get("KP_APP") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, NTFY_PORT = "8801", 8802
-TOKEN = open(os.path.join(APP, "token")).read().strip()
+TOKEN = secrets.token_hex(24)   # this test's own sign-in token; the real one is never read
 MACKEY = "testmac-" + "1" * 40
 fails = []
 GOT = []   # what the fake ntfy server received: (path, parsed JSON, raw text)
@@ -52,6 +53,9 @@ class FakeNtfy(http.server.BaseHTTPRequestHandler):
             GOT.append((self.path, {}, raw))
         self._reply(b"{}")
 tmp = os.path.realpath(tempfile.mkdtemp(prefix="kp-notify-"))
+_tok = os.path.join(tmp, "token")
+open(_tok, "w").write(TOKEN + "\n")
+os.environ["KIRO_PHONE_TOKEN_FILE"] = _tok   # the test server, the gate and the scripts use it
 PROJECT = os.path.join(tmp, "main-project")    # the main workspace (local.json below)
 OTHER = os.path.join(tmp, "side-project")      # a workspace whose approvals stay off
 os.makedirs(PROJECT)

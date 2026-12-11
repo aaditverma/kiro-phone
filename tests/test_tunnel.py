@@ -7,6 +7,7 @@ isn't; no second alert after a server restart; a burst of requests all answered.
 import http.server
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,7 @@ import urllib.request
 
 APP = os.environ.get("KP_APP") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, NTFY_PORT, STATUS_PORT = "8804", 8805, 8806
-TOKEN = open(os.path.join(APP, "token")).read().strip()
+TOKEN = secrets.token_hex(24)   # this test's own sign-in token; the real one is never read
 MACKEY = "testmac-" + "2" * 40
 CHROME = "googlechrome://navigate?url="
 fails = []
@@ -59,6 +60,9 @@ class FakeStatus(Quiet):
             return self.reply(404)
         self.reply(200, json.dumps({"hostname": HOST[0]}).encode())
 tmp = os.path.realpath(tempfile.mkdtemp(prefix="kp-tunnel-"))
+_tok = os.path.join(tmp, "token")
+open(_tok, "w").write(TOKEN + "\n")
+os.environ["KIRO_PHONE_TOKEN_FILE"] = _tok   # the test server, the gate and the scripts use it
 PROJECT = os.path.join(tmp, "main-project")
 os.makedirs(PROJECT)
 MAIN = os.path.realpath(PROJECT).lower()

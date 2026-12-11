@@ -175,9 +175,25 @@ they were noted. "Now → next" at the bottom is where things stand.
 - Notes take the box's place where it can't send: not enabled, Approvals off, the chat not open
   on the Mac, or the day's 25 used. Messages sent this way show "from your phone".
 
+### Phase 21: Anyone can set it up (10 Dec)
+- A collaborator pointed out settings that only fit the first Mac. **Decided:** remove them, so
+  anyone who pulls the code can set it up, while the first setup keeps working exactly as before.
+- **Built:**
+  - It runs from any folder. The hook, the scripts, the login items and the bridge all use the
+    folder the code is in.
+  - `./setup` checks the Mac (Python, Kiro, Session Folders, Chrome) and installs the server's
+    login item. `--check` changes nothing.
+  - The per-person settings live in `local.json`: the main workspace, the port, and whether
+    alert taps open Chrome or the phone's default browser.
+  - Without the Session Folders extension, the phone leaves folders out.
+  - The side menu notes a Kiro version other than the one last tested.
+  - A second server started by hand stops at once and changes nothing. Before, it undid the
+    running server's approvals.
+  - The tests make their own sign-in token, so they pass on a fresh copy.
+
 ### Now → next
 - **Now:** viewing, per-workspace approvals, moving chats, making folders, phone alerts and
   sending prompts work on the home Wi-Fi, on the phone's hotspot and, through the quick
-  tunnel, from any network.
+  tunnel, from any network. Anyone can set it up on their own Mac with `./setup`.
 - **Next:** accepting Kiro's file-change reviews from the phone.
 - **Later:** new chats from the phone, a Stop button if Kiro adds one, and styling.

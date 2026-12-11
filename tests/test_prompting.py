@@ -5,6 +5,7 @@ touches the real chats, rules files, keys, counts or the server on 8787, and sen
 nothing to Kiro."""
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from datetime import datetime, timezone
 
 APP = os.environ.get("KP_APP") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = os.environ.get("KP_PROMPT_PORT", "8811")
-TOKEN = open(os.path.join(APP, "token")).read().strip()
+TOKEN = secrets.token_hex(24)   # this test's own sign-in token; the real one is never read
 REAL = [os.path.join(APP, n) for n in ("prompting.json", "prompt-count.json", "prompts-sent.json")]
 REAL_BEFORE = {p: (os.path.getmtime(p) if os.path.exists(p) else None) for p in REAL}
 
@@ -30,6 +31,9 @@ def check(name, ok, detail=""):
 
 
 tmp = os.path.realpath(tempfile.mkdtemp(prefix="kp-prompt-"))
+_tok = os.path.join(tmp, "token")
+open(_tok, "w").write(TOKEN + "\n")
+os.environ["KIRO_PHONE_TOKEN_FILE"] = _tok   # the test server, the gate and the scripts use it
 projA = os.path.join(tmp, "projA")
 projB = os.path.join(tmp, "projB")
 os.makedirs(projA)

@@ -255,3 +255,4 @@ body.composing .toast, body.composing .tucked { bottom: calc(var(--footer-h) + e
 .proj-tag.appr { color: var(--good); border-color: transparent; background: rgba(53, 179, 122, .16); }
 .drawer-note { font-size: 0.74rem; color: var(--muted); line-height: 1.5; padding: 0.75rem 1.375rem 0; margin: 0.5rem 0.75rem 0; border-top: 1px solid var(--line); }
 .drawer-note .mono { display: block; margin-top: 0.25rem; color: #CDE0FF; font-size: 0.76rem; }
+.drawer-note.kiro-note { color: var(--wait); }
