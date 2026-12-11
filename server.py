@@ -1700,10 +1700,16 @@ def state_json(chats=None):
         arming = sorted(STATE.arming)
     approvals, snap = pending_snapshot()
     pend = []
+    now = time.time()
     for k, v in snap:
-        cid, title = resolve_chat(v["session_id"], chats)
-        pend.append({"id": k, "command": mask(v["command"], 240), "ago": ago(v["created"]),
-                     "chatId": cid, "chatTitle": title, "project": v.get("project")})
+        c = find_chat(v["session_id"], chats)
+        cid, title = (c["id"], c["title"]) if c else (None, "a chat")
+        ppath = (c["projPath"] if c else "") or enabled_path(v.get("project")) or ""
+        pend.append({"id": k, "command": mask(v["command"], 1000), "ago": ago(v["created"]),
+                     "chatId": cid, "chatTitle": title, "project": v.get("project"),
+                     "projectName": project_name(ppath) if ppath else "",
+                     # seconds before the gate gives up on the phone and the laptop asks
+                     "left": max(0, int(round(HOOK_TIMEOUT - (now - v["created"]))))})
     with STATE.lock:
         prompt_on = sorted(STATE.prompt_on)
         promptable = sorted(k for k in STATE.prompt_enabled if prompt_enabled_path(k) is not None)

@@ -31,6 +31,7 @@ TESTS = [
     ("test_notify.py", "phone alerts: off until set up, approval alert without the command, turn alerts, off"),
     ("test_tunnel.py", "quick tunnel: sign-in paste box, new-address alert, taps open Chrome at the tunnel, bursts"),
     ("test_prompting.py", "prompting: Mac enable, switch rules, send checks, window hand-off, limit, lapse, restart"),
+    ("test_batch_server.py", "batch: waiting command's countdown, New reply, drafts, screenshots"),
     ("footer_check.js", "phone screens: footer switch and side-menu tags"),
     ("prompt_check.js", "phone screens: Prompting switch, message box, greyed Send, notes, drafts, phone label"),
     ("md_render_check.js", "message formatting renders without errors"),
