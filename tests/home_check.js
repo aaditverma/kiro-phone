@@ -194,9 +194,9 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   check("sent: the chips clear", byId["attach-chips"].hidden === true && find(byId["attach-chips"], "achip").length === 0);
   byId["attach-input"].files = [png, png, png, png];
   byId["attach-input"].fire("change"); await flush();
-  check("three pictures at most", find(byId["attach-chips"], "achip").length === 3 && byId.attach.disabled === true);
+  check("three pictures at most", find(byId["attach-chips"], "achip").length === 3 && (function () { globalThis.__picks = 0; byId["attach-input"].click = function () { globalThis.__picks++; }; ctx.openPicker(); return globalThis.__picks === 0; })());
   find(byId["attach-chips"], "achip-x")[0].onclick(); await flush();
-  check("✕ removes one", find(byId["attach-chips"], "achip").length === 2 && byId.attach.disabled === false);
+  check("✕ removes one", find(byId["attach-chips"], "achip").length === 2 && (function () { ctx.openPicker(); return globalThis.__picks === 1; })());
 
   console.log(fails.length ? "\n" + fails.length + " FAILED" : "\nALL PASSED");
   process.exit(fails.length ? 1 : 0);

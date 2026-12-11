@@ -126,9 +126,22 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   check("body marked composing (room for the box)", document.body.className === "composing", document.body.className);
   check("no line under the box (the page never builds a hint)", !("compose-hint" in byId));
   check("today's count is in the header button's sheet", byId["pr-desc"].textContent.indexOf("7 messages left today") >= 0, byId["pr-desc"].textContent);
-  check("Send off while the box is empty", byId["compose-send"].disabled === true);
+  check("empty box: the button is a plus that adds pictures, and sends nothing", byId["compose-send"].className.indexOf("add") >= 0 && byId["compose-send"].disabled === false, byId["compose-send"].className);
   type("fix the README");
   check("typing turns Send on", byId["compose-send"].disabled === false);
+  check("typing turns the plus into the send arrow", byId["compose-send"].className.indexOf("ready") >= 0, byId["compose-send"].className);
+  // the plus opens the picture picker; holding the arrow does too (and a hold never sends)
+  let picks = 0; byId["attach-input"].click = () => { picks++; };
+  byId["compose-text"].value = ""; ctx.updateSendButton();
+  byId["compose-send"].onclick();
+  check("tapping the plus opens the picker", picks === 1, String(picks));
+  type("fix the README");
+  byId["compose-send"].fire("pointerdown"); await new Promise((r) => setTimeout(r, 650));
+  byId["compose-send"].fire("pointerup");
+  check("holding the arrow opens the picker", picks === 2, String(picks));
+  const sentBefore = posts.filter((p) => p.url === "/api/prompt").length;
+  byId["compose-send"].onclick(); await flush();
+  check("...and the tap that ends a hold does not send", posts.filter((p) => p.url === "/api/prompt").length === sentBefore);
 
   // 5. Send goes: posted, box cleared, toast
   byId["compose-send"].onclick(); await flush();

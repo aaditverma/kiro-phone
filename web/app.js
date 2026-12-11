@@ -668,15 +668,19 @@ function renderComposer(s) {
     return;
   }
   updateSendButton();
+  growBox();
 }
 
 function updateSendButton() {
   var b = el("compose-send");
   var t = el("compose-text");
   var typed = (t.value || "").trim().length > 0;
-  b.disabled = sending || !lastSend || !lastSend.can || !(typed || attachments.length);
-  b.textContent = sending ? "\u2026" : "Send";
-  el("attach").disabled = sending || attachments.length >= 3;
+  // One round button: a plus (add pictures) while there is nothing to send, an arrow (send) once there is.
+  var ready = typed || attachments.length > 0;
+  b.disabled = sending || (ready ? (!lastSend || !lastSend.can) : attachments.length >= 3);
+  b.className = "compose-send " + (sending ? "busy" : ready ? "ready" : "add");
+  b.textContent = sending ? "\u2026" : "";
+  b.setAttribute("aria-label", ready ? "Send. Hold to add pictures" : "Add pictures");
   t.className = "compose-text" + (draftWasSaved && typed ? " draft" : "");
 }
 
@@ -716,6 +720,15 @@ function stashAttachments(id) {
 function restoreAttachments(id) {
   attachments = attachmentsBy[id] || [];
   renderAttachments();
+}
+
+// The message box starts one line tall and grows to four lines, then scrolls inside.
+function growBox() {
+  var t = el("compose-text");
+  if (!t) return;
+  t.style.height = "auto";
+  if (!t.scrollHeight) return;   // hidden: sized again when it shows
+  t.style.height = (t.scrollHeight + t.offsetHeight - t.clientHeight) + "px";
 }
 
 function addAttachments(files) {
@@ -787,7 +800,7 @@ function sendMessage() {
     (lastData.chats || []).forEach(function (c) { if (c.id === id) c.draft = null; });
     clearAttachments();
     delete attachmentsBy[id];
-    if (openId === id) el("compose-text").value = "";
+    if (openId === id) { el("compose-text").value = ""; growBox(); }
     if (openId === id) { lastSend = Object.assign({}, lastSend, { can: false }); renderComposer(lastSend); }
     pollDetail(); pollState();
   }).catch(function (e) {
@@ -881,6 +894,7 @@ function renderDetail(d) {
   // a draft waiting on the Mac goes back in the box when the chat opens
   if (firstForChat && typeof d.draft === "string" && d.draft && !(el("compose-text").value || "").trim()) {
     el("compose-text").value = d.draft;
+    growBox();
     drafts[d.id] = d.draft;
     draftWasSaved = true;
   }
@@ -929,6 +943,7 @@ function openDetail(id) {
   restoreAttachments(id);
   // drafts kept on the Mac fill the box when the chat arrives; an older server: this phone's copy
   el("compose-text").value = draftsOnMac ? "" : (drafts[id] || "");
+  growBox();
   el("composer").hidden = true; setComposing(false);
   el("top").className = "";
   el("hero").hidden = true;
@@ -1237,13 +1252,34 @@ el("compose-text").addEventListener("input", function () {
   if (openId === null) return;
   var id = openId, val = el("compose-text").value || "";
   drafts[id] = val;
+  growBox();
   if (!val.trim()) draftWasSaved = false;   // emptied: the draft is gone, the box isn't violet
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(function () { draftTimer = null; saveDraftNow(id, val); }, 1000);
   updateSendButton();
 });
-el("compose-send").onclick = sendMessage;
-el("attach").onclick = function () { if (!el("attach").disabled && el("attach-input").click) el("attach-input").click(); };
+function openPicker() {
+  if (sending || attachments.length >= 3) { if (attachments.length >= 3) showToast("3 pictures at most in one message."); return; }
+  if (el("attach-input").click) el("attach-input").click();
+}
+// Tap: add pictures when there is nothing to send, otherwise send. Holding the button half a second opens the
+// picture picker (a hold never sends).
+(function () {
+  var b = el("compose-send"), holdTimer = null, held = false;
+  function stop() { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } }
+  b.addEventListener("pointerdown", function () {
+    held = false; stop();
+    holdTimer = setTimeout(function () { holdTimer = null; held = true; try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {} openPicker(); }, 500);
+  });
+  b.addEventListener("pointerup", stop);
+  b.addEventListener("pointercancel", stop);
+  b.addEventListener("pointerleave", stop);
+  b.addEventListener("contextmenu", function (e) { if (e && e.preventDefault) e.preventDefault(); });
+  b.onclick = function () {
+    if (held) { held = false; return; }
+    if (b.className.indexOf("add") >= 0) openPicker(); else sendMessage();
+  };
+})();
 el("attach-input").addEventListener("change", function () {
   var input = el("attach-input");
   addAttachments(Array.prototype.slice.call(input.files || []));
