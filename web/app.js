@@ -397,8 +397,24 @@ function hideToast() {
 // numbered lists, paragraphs (internal line breaks kept), inline code, bold and
 // *italic*. Everything goes through textContent / createTextNode - never
 // innerHTML - so chat text can never inject markup.
-function renderMarkdown(container, src) {
+// `page` (a write-up opened full screen) adds tables, heading sizes and links shown as their words;
+// chat messages render as before.
+function renderMarkdown(container, src, page) {
   var lines = String(src || "").split("\n");
+  if (page) {   // outside code blocks: [words](where) reads as its words, and a list item's
+    var out = [], inCode = false;   // indented next line (a hard-wrapped file) carries it on
+    lines.forEach(function (l) {
+      if (/^\s*```/.test(l)) { inCode = !inCode; out.push(l); return; }
+      if (inCode) { out.push(l); return; }
+      l = l.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, "$1");
+      var prev = out.length ? out[out.length - 1] : "";
+      if (/^\s+\S/.test(l) && !/^\s*([-*]|\d+\.)\s+/.test(l) && /^\s*([-*]|\d+\.)\s+/.test(prev)) {
+        out[out.length - 1] = prev + " " + l.trim(); return;
+      }
+      out.push(l);
+    });
+    lines = out;
+  }
   var i = 0;
   while (i < lines.length) {
     var line = lines[i];
@@ -411,7 +427,21 @@ function renderMarkdown(container, src) {
     }
     if (/^\s*$/.test(line)) { i++; continue; }
     var h = line.match(/^\s*(#{1,6})\s+(.*)$/);
-    if (h) { var hd = text("div", "md-h"); inlineMd(hd, h[2]); container.appendChild(hd); i++; continue; }
+    if (h) { var hd = text("div", "md-h" + (page ? " md-h" + h[1].length : "")); inlineMd(hd, h[2]); container.appendChild(hd); i++; continue; }
+    if (page && /^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{0,}:?\s*\|?\s*$/.test(lines[i + 1])) {
+      var cells = function (l) { return l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(function (c) { return c.trim(); }); };
+      var row = function (tag, l) {   // a short cell (a number, a date) stays on one line
+        var tr = text("tr");
+        cells(l).forEach(function (c) { var td = text(tag, c.length <= 10 ? "nw" : null); inlineMd(td, c); tr.appendChild(td); });
+        return tr;
+      };
+      var tw = text("div", "md-table-wrap"), tb = text("table", "md-table"), th = text("thead"), tbd = text("tbody");
+      th.appendChild(row("th", line));
+      i += 2;
+      while (i < lines.length && /^\s*\|/.test(lines[i])) { tbd.appendChild(row("td", lines[i])); i++; }
+      tb.appendChild(th); tb.appendChild(tbd); tw.appendChild(tb); container.appendChild(tw);
+      continue;
+    }
     if (/^\s*[-*]\s+/.test(line)) {
       var ul = text("ul", "md-ul");
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) { var li = text("li"); inlineMd(li, lines[i].replace(/^\s*[-*]\s+/, "")); ul.appendChild(li); i++; }
@@ -424,9 +454,11 @@ function renderMarkdown(container, src) {
     }
     var para = [];
     while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*```/.test(lines[i]) &&
-           !/^\s*#{1,6}\s+/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i])) { para.push(lines[i]); i++; }
+           !/^\s*#{1,6}\s+/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+\.\s+/.test(lines[i]) &&
+           !(page && para.length && /^\s*\|/.test(lines[i]))) { para.push(lines[i]); i++; }
     var p = text("div", "md-p");
-    for (var j = 0; j < para.length; j++) { if (j) p.appendChild(document.createElement("br")); inlineMd(p, para[j]); }
+    // in a chat a new line stays a new line; in a write-up file it's only where the file was wrapped
+    for (var j = 0; j < para.length; j++) { if (j) p.appendChild(page ? document.createTextNode(" ") : document.createElement("br")); inlineMd(p, para[j]); }
     container.appendChild(p);
   }
 }
@@ -886,6 +918,11 @@ function messageEl(it) {
     m.appendChild(meta);
     var parts = it.who === "you" ? splitAttached(it.text || "") : { text: it.text || "", files: [] };
     if (parts.text) m.appendChild(messageBody({ id: it.id, text: parts.text }));
+    if (it.renders && it.renders.length) {   // its pictures and write-ups: cards under the words, outside the fold
+      var rc = text("div", "rcards");
+      it.renders.forEach(function (r) { rc.appendChild(renderCard(r)); });
+      m.appendChild(rc);
+    }
     if (parts.files.length) {
       var fl = text("div", "msg-files");
       parts.files.forEach(function (f) { var c = text("div", "mfile"); c.appendChild(text("span", null, f)); fl.appendChild(c); });
@@ -930,12 +967,275 @@ function stepsBlock(group, live) {
   return wrap;
 }
 
+// ---- a chat's renders: the pictures and write-ups it made (11 Dec). Never inside a message: a
+// card under the message that made one, and the picture button in the bar lists them all. A
+// picture opens full screen (pinch or double-tap to zoom, swipe for the chat's others, swipe down
+// or Android's back to close, Save as a PNG); a write-up opens as a page. ----
+
+var renders = { chat: null, count: 0, items: null, loading: null };   // the open chat's list, once fetched
+var vw = null;                 // the viewer: { item, seq (the chat's pictures, oldest first), at }
+var vz = { s: 1, x: 0, y: 0 };  // the picture's zoom and pan
+var overlays = [];             // what Android's back gesture closes, the top one first
+var skipPops = 0;              // back-steps taken here when closing by a tap, not by the gesture
+
+function artUrl(id) { return "/api/artifact?id=" + encodeURIComponent(id); }
+function fileBase(t) { return String(t || "").replace(/[^\w .()-]+/g, "").replace(/\s+/g, " ").trim().slice(0, 80) || "render"; }
+
+function pushOverlay(name) {
+  overlays.push(name);
+  try { if (window.history && window.history.pushState) window.history.pushState({ kp: name }, ""); } catch (e) {}
+}
+function dropOverlay(name) {
+  var i = overlays.lastIndexOf(name);
+  if (i < 0) return;
+  overlays.splice(i, 1);
+  try { if (window.history && window.history.back) { skipPops++; window.history.back(); } } catch (e) { skipPops = Math.max(0, skipPops - 1); }
+}
+function onPop() {
+  if (skipPops > 0) { skipPops--; return; }
+  var top = overlays.pop();
+  if (top === "viewer") closeViewer(true);
+  else if (top === "list") closeRendersList(true);
+}
+function closeOverlays() { closeViewer(); closeRendersList(); }
+
+function renderCard(r) {
+  var openable = r.kind === "picture" || r.kind === "writeup";
+  var c = text(openable ? "button" : "div", "rcard" + (openable ? "" : " none"));
+  var th = text("span", "rc-thumb" + (r.kind === "picture" ? "" : " doc"));
+  if (r.kind === "picture") {
+    var img = text("img");
+    img.alt = ""; img.loading = "lazy"; img.decoding = "async"; img.src = artUrl(r.id);
+    th.appendChild(img);
+  }
+  c.appendChild(th);
+  var t = text("span", "rc-text");
+  t.appendChild(text("span", "rc-title", r.title || "A render"));
+  t.appendChild(text("span", "rc-kind", r.kind === "picture" ? "Picture" : (r.kind === "writeup" ? "Write-up" : "Open it on the Mac")));
+  c.appendChild(t);
+  if (openable) {
+    c.setAttribute("aria-label", (r.kind === "picture" ? "Open the picture: " : "Read the write-up: ") + (r.title || ""));
+    c.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); openViewer(r); };
+  }
+  return c;
+}
+
+// the picture button in the bar: shown in a chat that made any, with how many
+function renderRendersButton(d) {
+  var n = (d && d.rendersCount) || 0;
+  el("rbtn").hidden = !(openId !== null && n > 0);
+  el("rbtn-count").textContent = n > 99 ? "99+" : String(n);
+  el("rbtn").setAttribute("aria-label", (n === 1 ? "1 render" : n + " renders") + " in this chat");
+  if (!d) return;
+  if (renders.chat !== d.id) renders = { chat: d.id, count: n, items: null, loading: null };
+  else if (renders.count === -1) renders.count = n;
+  else if (renders.count !== n) {   // a new one came: the list fetches again
+    renders = { chat: d.id, count: n, items: null, loading: null };
+    if (isListOpen()) loadRenders().then(function (items) { if (isListOpen()) renderRendersList(items); }).catch(function () {});
+  }
+}
+
+function loadRenders() {
+  var id = openId;
+  if (id === null) return Promise.resolve([]);
+  if (renders.chat !== id) renders = { chat: id, count: -1, items: null, loading: null };
+  var r = renders;
+  if (r.items) return Promise.resolve(r.items);
+  if (r.loading) return r.loading;
+  r.loading = api("/api/artifacts?chat=" + encodeURIComponent(id)).then(function (j) {
+    r.items = (j && j.items) || []; r.loading = null; return r.items;
+  }, function (e) { r.loading = null; throw e; });
+  return r.loading;
+}
+
+function isListOpen() { return el("rl-sheet").className.indexOf("open") >= 0; }
+function openRendersList() {
+  if (openId === null) return;
+  el("rl-sheet").className = "rl-sheet open";
+  el("rl-scrim").className = "rl-scrim open";
+  if (overlays.indexOf("list") < 0) pushOverlay("list");
+  el("rl-sheet").scrollTop = 0;
+  renderRendersList(renders.chat === openId ? renders.items : null);
+  loadRenders().then(function (items) { if (isListOpen()) renderRendersList(items); })
+    .catch(function () { if (isListOpen()) { closeRendersList(); showToast("Couldn't load this chat's renders."); } });
+}
+function closeRendersList(fromBack) {
+  if (!isListOpen()) return;
+  el("rl-sheet").className = "rl-sheet";
+  el("rl-scrim").className = "rl-scrim";
+  if (!fromBack) dropOverlay("list");
+}
+function renderRendersList(items) {
+  var body = el("rl-body");
+  body.innerHTML = "";
+  if (!items) { el("rl-sub").textContent = ""; return; }
+  var pics = items.filter(function (a) { return a.kind === "picture"; });
+  var docs = items.filter(function (a) { return a.kind === "writeup"; });
+  var said = [];
+  if (pics.length) said.push(pics.length + (pics.length === 1 ? " picture" : " pictures"));
+  if (docs.length) said.push(docs.length + (docs.length === 1 ? " write-up" : " write-ups"));
+  el("rl-sub").textContent = said.join(", ") || "Nothing yet";
+  if (pics.length) {
+    body.appendChild(secHead("Pictures"));
+    var grid = text("div", "rl-grid");
+    pics.forEach(function (a) {
+      var b = text("button", "rl-pic");
+      b.setAttribute("aria-label", "Open the picture: " + a.title);
+      var th = text("span", "rl-thumb"), img = text("img");
+      img.alt = ""; img.loading = "lazy"; img.decoding = "async"; img.src = artUrl(a.id);
+      th.appendChild(img);
+      b.appendChild(th);
+      b.appendChild(text("span", "rl-name", a.title));
+      b.appendChild(text("span", "rl-when", a.when || ""));
+      b.onclick = function () { openViewer(a); };
+      grid.appendChild(b);
+    });
+    body.appendChild(grid);
+  }
+  if (docs.length) {
+    body.appendChild(secHead("Write-ups"));
+    var list = text("div", "rl-docs");
+    docs.forEach(function (a) {
+      var b = text("button", "rl-doc");
+      b.setAttribute("aria-label", "Read the write-up: " + a.title);
+      b.appendChild(text("span", "rc-thumb doc"));
+      var t = text("span", "rc-text");
+      t.appendChild(text("span", "rc-title", a.title));
+      t.appendChild(text("span", "rc-kind", a.when || ""));
+      b.appendChild(t);
+      b.onclick = function () { openViewer(a); };
+      list.appendChild(b);
+    });
+    body.appendChild(list);
+  }
+}
+
+function openViewer(item) {
+  if (!item) return;
+  var wasOpen = !!vw;
+  vw = { item: item, seq: [item], at: 0 };
+  showViewerItem();
+  if (!wasOpen) { el("viewer").hidden = false; pushOverlay("viewer"); }
+  if (item.kind !== "picture") return;
+  loadRenders().then(function (items) {
+    if (!vw || vw.item.id !== item.id) return;
+    var pics = items.filter(function (a) { return a.kind === "picture"; }).reverse();   // oldest first
+    for (var i = 0; i < pics.length; i++) {
+      if (pics[i].id === item.id) { vw.seq = pics; vw.at = i; renderViewerSub(); return; }
+    }
+  }).catch(function () {});
+}
+function renderViewerSub() {
+  var a = vw.item;
+  el("vw-sub").textContent = a.kind === "picture" ? (vw.seq.length > 1 ? "Picture " + (vw.at + 1) + " of " + vw.seq.length : "Picture")
+                                                  : (a.when || "Write-up");
+}
+function showViewerItem() {
+  var a = vw.item, pic = a.kind === "picture";
+  el("vw-title").textContent = a.title || "A render";
+  renderViewerSub();
+  el("vw-stage").hidden = !pic;
+  el("vw-doc").hidden = pic;
+  vz = { s: 1, x: 0, y: 0 };
+  if (pic) {
+    var img = el("vw-img");
+    img.style.transform = "";
+    img.alt = a.title || "";
+    img.onerror = function () { if (vw && vw.item.id === a.id) el("vw-sub").textContent = "Couldn't load this picture"; };
+    img.src = artUrl(a.id);
+    return;
+  }
+  var doc = el("vw-doc"), want = a.id;
+  doc.innerHTML = "";
+  doc.scrollTop = 0;
+  fetch(artUrl(a.id), { credentials: "same-origin" })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+    .then(function (s) {
+      if (!vw || vw.item.id !== want) return;
+      if (/^(md|markdown)$/.test(a.format || "")) renderMarkdown(doc, s, true);
+      else { var pre = text("pre", "md-pre mono"); pre.textContent = s; doc.appendChild(pre); }
+    })
+    .catch(function () { if (vw && vw.item.id === want) showToast("Couldn't open this write-up."); });
+}
+function closeViewer(fromBack) {
+  if (!vw) return;
+  vw = null;
+  el("viewer").hidden = true;
+  if (!fromBack) dropOverlay("viewer");
+}
+function vwStep(d) {
+  if (!vw || vw.item.kind !== "picture") return;
+  var n = vw.at + d;
+  if (n < 0 || n >= vw.seq.length) { vwApply(); return; }   // the first or the last: it springs back
+  vw.at = n;
+  vw.item = vw.seq[n];
+  showViewerItem();
+}
+
+function vwApply(dx, dy) {
+  el("vw-img").style.transform = "translate(" + (vz.x + (dx || 0)) + "px," + (vz.y + (dy || 0)) + "px) scale(" + vz.s + ")";
+}
+function vwBox() {
+  var st = el("vw-stage");
+  return st.getBoundingClientRect ? st.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+}
+function vwClamp() {   // zoomed in, the picture can't be dragged off the screen
+  var r = vwBox(), W = r.width || 0, H = r.height || 0;
+  if (vz.s <= 1.001) { vz = { s: 1, x: 0, y: 0 }; return; }
+  vz.x = Math.min(0, Math.max(W - vz.s * W, vz.x));
+  vz.y = Math.min(0, Math.max(H - vz.s * H, vz.y));
+}
+function vwZoomAt(s2, cx, cy) {   // to zoom s2, keeping the point (cx, cy) of the screen where it is
+  s2 = Math.max(1, Math.min(6, s2));
+  var k = s2 / vz.s;
+  vz = { s: s2, x: cx - k * (cx - vz.x), y: cy - k * (cy - vz.y) };
+  vwClamp(); vwApply();
+}
+
+// Save: a picture as it is, except an SVG, which most phones can't open, as a PNG drawn from it
+function saveFile(href, name) {
+  var a = document.createElement("a");
+  a.href = href; a.download = name; a.rel = "noopener";
+  if (a.click) a.click();
+}
+function svgToPng(url) {
+  return new Promise(function (resolve, reject) {
+    if (typeof Image === "undefined") { reject(new Error("no Image")); return; }
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var w = img.naturalWidth || 1400, h = img.naturalHeight || 1000;
+        var k = Math.min(2, 4096 / Math.max(w, h));
+        var c = document.createElement("canvas");
+        c.width = Math.round(w * k); c.height = Math.round(h * k);
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        c.toBlob(function (b) { if (b) resolve(b); else reject(new Error("png")); }, "image/png");
+      } catch (e) { reject(e); }
+    };
+    img.onerror = function () { reject(new Error("load")); };
+    img.src = url;
+  });
+}
+function saveViewerItem() {
+  if (!vw) return;
+  var a = vw.item, url = artUrl(a.id), base = fileBase(a.title);
+  if (a.kind === "picture" && a.format === "svg") {
+    svgToPng(url).then(function (blob) {
+      var u = window.URL.createObjectURL(blob);
+      saveFile(u, base + ".png");
+      setTimeout(function () { try { window.URL.revokeObjectURL(u); } catch (e) {} }, 30000);
+    }).catch(function () { saveFile(url, base + ".svg"); });
+  } else if (a.kind === "picture") saveFile(url, base + "." + (a.format === "jpeg" ? "jpg" : a.format));
+  else saveFile(url, base + (/^(md|markdown)$/.test(a.format || "") ? ".md" : ".txt"));
+}
+
 function renderDetail(d) {
   lastDetail = d;
   el("heading").textContent = d.title;
   var st = detailStatus(d);
   el("sub").className = "sub " + st.cls;
   el("sub").textContent = st.text;
+  renderRendersButton(d);
   var firstForChat = renderDetail.curId !== d.id;
   // a draft waiting on the Mac goes back in the box when the chat opens
   if (firstForChat && typeof d.draft === "string" && d.draft && !(el("compose-text").value || "").trim()) {
@@ -980,6 +1280,8 @@ function pollDetail() {
 
 function openDetail(id) {
   if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; stashAttachments(openId); }
+  closeOverlays();
+  el("rbtn").hidden = true;
   openId = id;
   expandedIds = new Set();
   openSteps = new Set();
@@ -1005,6 +1307,8 @@ function openDetail(id) {
 
 function closeDetail() {
   if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; stashAttachments(openId); }
+  closeOverlays();
+  el("rbtn").hidden = true;
   openId = null;
   tucked = false;
   lastSend = null; lastDetail = null;
@@ -1366,6 +1670,82 @@ el("reject").onclick = function () { decidePending("deny"); };
 el("scrim").onclick = function () { if (openId && pendingFor(openId).length) { tucked = true; renderSheet(); } };
 el("tucked").onclick = function () { tucked = false; renderSheet(); };
 el("move-scrim").onclick = closeMove;
+el("rbtn").onclick = openRendersList;
+el("rl-scrim").onclick = function () { closeRendersList(); };
+el("vw-close").onclick = function () { closeViewer(); };
+el("vw-save").onclick = saveViewerItem;
+if (window.addEventListener) window.addEventListener("popstate", onPop);
+document.addEventListener("keydown", function (e) {
+  if (!vw) { if (e && e.key === "Escape" && isListOpen()) closeRendersList(); return; }
+  if (e.key === "Escape") closeViewer();
+  else if (e.key === "ArrowRight") vwStep(1);
+  else if (e.key === "ArrowLeft") vwStep(-1);
+});
+
+// the renders list: swipe down from its top to close it, like the other sheets
+(function () {
+  var sy = null, sh = el("rl-sheet");
+  sh.addEventListener("touchstart", function (e) { sy = (sh.scrollTop || 0) <= 0 ? e.touches[0].clientY : null; }, { passive: true });
+  sh.addEventListener("touchmove", function (e) { if (sy != null && e.touches[0].clientY - sy > 60) { sy = null; closeRendersList(); } }, { passive: true });
+  sh.addEventListener("touchend", function () { sy = null; }, { passive: true });
+})();
+
+// the viewer: two fingers zoom, one finger pans a zoomed picture, otherwise swipes to the next
+// or the previous one, or down to close; a double tap zooms in on that spot, or back out
+(function () {
+  var st = el("vw-stage"), g = null, lastTap = null;
+  function pt(t, r) { return { x: t.clientX - r.left, y: t.clientY - r.top }; }
+  function begin(e) {
+    var r = vwBox(), ts = (e && e.touches) || [];
+    if (ts.length >= 2) {
+      var a = pt(ts[0], r), b = pt(ts[1], r);
+      g = { pinch: true, d: Math.hypot(a.x - b.x, a.y - b.y) || 1, c: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+            base: { s: vz.s, x: vz.x, y: vz.y } };
+    } else if (ts.length === 1) {
+      g = { pinch: false, p: pt(ts[0], r), base: { s: vz.s, x: vz.x, y: vz.y }, t: Date.now(), moved: false, dx: 0, dy: 0 };
+    } else g = null;
+  }
+  st.addEventListener("touchstart", function (e) { if (vw) begin(e); }, { passive: true });
+  st.addEventListener("touchmove", function (e) {
+    if (!g || !vw) return;
+    var r = vwBox(), ts = (e && e.touches) || [];
+    if (g.pinch && ts.length >= 2) {
+      var a = pt(ts[0], r), b = pt(ts[1], r);
+      var d = Math.hypot(a.x - b.x, a.y - b.y) || 1, m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      var s2 = Math.max(1, Math.min(6, g.base.s * d / g.d)), k = s2 / g.base.s;
+      vz = { s: s2, x: m.x - k * (g.c.x - g.base.x), y: m.y - k * (g.c.y - g.base.y) };
+      vwClamp(); vwApply();
+    } else if (!g.pinch && ts.length === 1) {
+      var p = pt(ts[0], r);
+      g.dx = p.x - g.p.x; g.dy = p.y - g.p.y;
+      if (Math.abs(g.dx) > 8 || Math.abs(g.dy) > 8) g.moved = true;
+      if (g.base.s > 1) { vz = { s: g.base.s, x: g.base.x + g.dx, y: g.base.y + g.dy }; vwClamp(); vwApply(); }
+      else if (Math.abs(g.dx) > Math.abs(g.dy)) vwApply(g.dx, 0);   // it follows the finger to the next one
+      else if (g.dy > 0) vwApply(0, g.dy);                          // or down, to close
+    }
+  }, { passive: true });
+  st.addEventListener("touchend", function (e) {
+    if (!g || !vw) { g = null; return; }
+    if (g.pinch) { begin(e); return; }   // one finger still down: it pans from here
+    var was = g;
+    g = null;
+    if (was.base.s <= 1) {
+      if (Math.abs(was.dx) > 60 && Math.abs(was.dx) > 1.5 * Math.abs(was.dy)) { vwStep(was.dx < 0 ? 1 : -1); return; }
+      if (was.dy > 110 && was.dy > 1.5 * Math.abs(was.dx)) { closeViewer(); return; }
+    }
+    if (!was.moved && Date.now() - was.t < 300) {
+      var now = Date.now();
+      if (lastTap && now - lastTap.t < 320 && Math.abs(lastTap.p.x - was.p.x) < 30 && Math.abs(lastTap.p.y - was.p.y) < 30) {
+        lastTap = null;
+        if (vz.s > 1) { vz = { s: 1, x: 0, y: 0 }; vwApply(); } else vwZoomAt(2.5, was.p.x, was.p.y);
+        return;
+      }
+      lastTap = { t: now, p: was.p };
+    }
+    vwApply();
+  }, { passive: true });
+  st.addEventListener("touchcancel", function () { g = null; vwApply(); }, { passive: true });
+})();
 
 (function () {
   var sy = null;

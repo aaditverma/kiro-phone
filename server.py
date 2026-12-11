@@ -991,6 +991,177 @@ def chat_list(assigns=None, key=None):
     return items
 
 
+# ---------------------------------------------------------------------------
+# a chat's renders: the pictures and write-ups it made (Kiro's "artifacts").
+# Kiro keeps them per chat in ARTIFACTS/<chat id>-<8 hex>/, each listed in that folder's
+# manifest.json, and a chat's text links one as ![title](kiro-artifact://<id>). The phone
+# gets a render only by its id (a UUID), only if a manifest of a chat it can see lists it,
+# and only from that chat's own folder. On the phone a render opens on its own, never
+# inside the message (his rule, 11 Dec).
+# ---------------------------------------------------------------------------
+
+ARTIFACTS = os.environ.get("KIRO_PHONE_ARTIFACTS") or (
+    os.path.join(_TEST_DIR, "artifacts") if _TEST_DIR else os.path.join(
+        HOME, "Library", "Application Support", "Kiro", "User", "globalStorage", "kiro.kiroagent", "artifacts"))
+ARTIFACT_MAX = int(os.environ.get("KIRO_PHONE_ARTIFACT_MAX", str(25 * 1024 * 1024)))
+PICTURE_TYPES = {"svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+                 "gif": "image/gif", "webp": "image/webp"}
+ART_LINK = re.compile(r"!?\[([^\]\n]{0,300})\]\(kiro-artifact://([0-9A-Fa-f-]{36})\)")
+ART_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+ART_DIR = re.compile(r"^(sess_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-[0-9a-f]{8}$", re.I)
+# A render opened by itself (not through an <img>) can't run scripts or load anything from outside.
+ART_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; sandbox"
+_art_cache = {}
+
+
+def _art_kind(kind, fmt):
+    """picture (shown full screen), writeup (shown as a page), or None (the phone can't show it)."""
+    if fmt in PICTURE_TYPES and kind in ("svg", "image"):
+        return "picture"
+    if kind in ("markdown", "code", "mermaid") or fmt in ("md", "markdown", "txt"):
+        return "writeup"
+    return None
+
+
+def _art_folders(chat_ids=None):
+    """(folder, chat id) for every chat folder Kiro has, or only for the chats in chat_ids."""
+    try:
+        names = sorted(os.listdir(ARTIFACTS))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        m = ART_DIR.match(n)
+        if m and (chat_ids is None or m.group(1) in chat_ids):
+            out.append((n, m.group(1)))
+    return out
+
+
+def _art_items(folder):
+    """One chat folder's renders, as its manifest lists them: id -> entry. A file has to sit
+    directly in that folder (a path or link out of it is left out) and be a kind the phone shows."""
+    root = os.path.join(ARTIFACTS, folder)
+    man = os.path.join(root, "manifest.json")
+    try:
+        mt = os.path.getmtime(man)
+    except OSError:
+        return {}
+    hit = _art_cache.get(folder)
+    if hit and hit[0] == mt:
+        return hit[1]
+    try:
+        with open(man, encoding="utf-8") as fh:
+            items = json.load(fh)
+    except (OSError, ValueError):
+        items = []
+    if isinstance(items, dict):
+        items = items.get("artifacts") or []
+    real_root = os.path.realpath(root)
+    out = {}
+    for a in items if isinstance(items, list) else []:
+        if not isinstance(a, dict):
+            continue
+        aid = str(a.get("id") or "").lower()
+        fmt = str(a.get("format") or "").lower()
+        kind = _art_kind(str(a.get("kind") or "").lower(), fmt)
+        path = os.path.realpath(str(a.get("path") or "")) if a.get("path") else ""
+        if not ART_ID.match(aid) or not kind or not path or os.path.dirname(path) != real_root:
+            continue
+        try:   # a file that's gone, or too big for a phone, isn't offered at all
+            if not os.path.isfile(path) or os.path.getsize(path) > ARTIFACT_MAX:
+                continue
+        except OSError:
+            continue
+        try:
+            made = int(a.get("createdAt") or 0)
+        except (TypeError, ValueError):
+            made = 0
+        out[aid] = {"id": aid, "title": mask(a.get("title"), 200) or "Untitled", "kind": kind,
+                    "format": fmt, "at": made, "path": path}
+    _art_cache[folder] = (mt, out)
+    return out
+
+
+def find_artifact(aid, chat_ids=None):
+    """A render by its id, from the folder of any chat the phone can see."""
+    aid = str(aid or "").lower()
+    if not ART_ID.match(aid):
+        return None
+    if chat_ids is None:
+        chat_ids = {c["id"] for c in all_chats()}
+    for folder, _cid in _art_folders(chat_ids):
+        a = _art_items(folder).get(aid)
+        if a:
+            return a
+    return None
+
+
+def chat_renders(chat_id, linked=()):
+    """What a chat made that the phone can show, newest first: its own folder's, plus any its
+    messages link from another chat's folder (a forked chat's messages point at the first chat's
+    renders). One per title: a render made again under the same name replaces the older one."""
+    found = {}
+    for folder, _cid in _art_folders({chat_id}):
+        found.update(_art_items(folder))
+    known = None
+    for aid in linked:
+        if aid not in found:
+            if known is None:
+                known = {c["id"] for c in all_chats()}
+            a = find_artifact(aid, known)
+            if a:
+                found[aid] = a
+    out, seen = [], set()
+    for a in sorted(found.values(), key=lambda a: -a["at"]):
+        if (a["kind"], a["title"]) not in seen:
+            seen.add((a["kind"], a["title"]))
+            out.append(a)
+    return out
+
+
+def split_renders(content):
+    """A message's text without its render links, and the renders it links (id, its own name for
+    it), in order. The phone shows each as a card under the message instead of the raw link."""
+    if not isinstance(content, str) or "kiro-artifact://" not in content:
+        return content, []
+    refs = []
+
+    def cut(m):
+        aid = m.group(2).lower()
+        if aid not in [r[0] for r in refs]:
+            refs.append((aid, m.group(1)))
+        return ""
+
+    return ART_LINK.sub(cut, content), refs
+
+
+def render_cards(refs, chat_ids):
+    out = []
+    for aid, name in refs:
+        a = find_artifact(aid, chat_ids)
+        if a:
+            out.append({"id": a["id"], "title": a["title"], "kind": a["kind"], "format": a["format"]})
+        else:   # gone from the Mac, or a kind the phone can't show (a web page, a PDF)
+            out.append({"id": aid, "title": mask(name, 200) or "A render", "kind": "none"})
+    return out
+
+
+def art_when(ms):
+    """When a render was made, as the list shows it: "Today, 19:00", "Yesterday, 09:12", "10 Dec"."""
+    if not ms:
+        return ""
+    try:
+        t = datetime.fromtimestamp(ms / 1000)
+    except (OverflowError, OSError, ValueError):
+        return ""
+    days = (datetime.now().date() - t.date()).days
+    if days == 0:
+        return "Today, " + t.strftime("%H:%M")
+    if days == 1:
+        return "Yesterday, " + t.strftime("%H:%M")
+    return f"{t.day} {t.strftime('%b')}"
+
+
 _detail_cache = {}
 
 
@@ -1011,6 +1182,8 @@ def chat_detail(chat_id):
     label, state, activity, last_ts = summ["label"], summ["state"], summ["activity"], summ["last_ts"]
     timeline = []
     si = 0
+    linked = []         # every render this chat's messages link, for the count on the phone's button
+    chat_ids = None     # the chats the phone can see, looked up once, only if a message links a render
     for line in lines:
         try:
             row = json.loads(line)
@@ -1032,7 +1205,13 @@ def chat_detail(chat_id):
                     item["phone"] = True
                     si += 1
         elif t == "assistant" and p.get("operationType") == "Say":
-            item = {"who": "kiro", "text": mask_ml(p.get("content"))}
+            body, refs = split_renders(p.get("content"))
+            item = {"who": "kiro", "text": mask_ml(body)}
+            if refs:
+                if chat_ids is None:
+                    chat_ids = {c["id"] for c in all_chats()}
+                item["renders"] = render_cards(refs, chat_ids)
+                linked.extend(r[0] for r in refs if r[0] not in linked)
         elif t == "tool_call":
             item = {"who": "act", "text": activity_label(p)}
         elif t == "pending_interaction" and p.get("interactionType") in ("tool_approval", "user_input"):
@@ -1055,6 +1234,7 @@ def chat_detail(chat_id):
         "project": target["projKey"],
         "projectName": project_name(target["projPath"]) if target["projPath"] else "No workspace",
         "finish": summ["finish"],   # the phone has this chat open: its last finish is seen
+        "rendersCount": len(chat_renders(target["id"], linked)),   # the picture button in its top bar
     }
     _detail_cache[chat_id] = ((mtime, len(sent)), detail)
     return detail
@@ -2570,7 +2750,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if "Cache-Control" not in (extra or {}):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         for k, v in (extra or {}).items():
@@ -2635,6 +2816,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
             detail = dict(detail, send=send_state(c) if c else {"show": "none"},
                           draft=(dr.get("text") if isinstance(dr, dict) else "") or "")
             return self._send(200, json.dumps(detail))
+        if path == "/api/artifacts":
+            # the picture button's list: everything the chat made that the phone can show
+            q = parse_qs(urlparse(self.path).query)
+            detail = chat_detail(q.get("chat", [""])[0])
+            if detail is None:
+                return self._send(404, json.dumps({"error": "not found"}))
+            linked = [r["id"] for it in detail["timeline"] for r in it.get("renders", ())]
+            items = [{"id": a["id"], "title": a["title"], "kind": a["kind"], "format": a["format"],
+                      "when": art_when(a["at"])} for a in chat_renders(detail["id"], linked)]
+            return self._send(200, json.dumps({"chat": detail["id"], "items": items}))
+        if path == "/api/artifact":
+            # one render's file, by its id: a picture or a write-up's text
+            q = parse_qs(urlparse(self.path).query)
+            a = find_artifact(q.get("id", [""])[0])
+            if a is None:
+                return self._send(404, json.dumps({"error": "not found"}))
+            try:
+                if not os.path.isfile(a["path"]):
+                    return self._send(404, json.dumps({"error": "not found"}))
+                if os.path.getsize(a["path"]) > ARTIFACT_MAX:
+                    return self._send(413, json.dumps({"error": "too big for the phone"}))
+                with open(a["path"], "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                return self._send(404, json.dumps({"error": "not found"}))
+            if a["kind"] == "picture":
+                ctype, ext = PICTURE_TYPES[a["format"]], a["format"]
+            elif a["format"] in ("md", "markdown"):
+                ctype, ext = "text/markdown; charset=utf-8", "md"
+            else:
+                ctype, ext = "text/plain; charset=utf-8", "txt"
+            name = re.sub(r"[^A-Za-z0-9 ._()-]+", "", a["title"]).strip()[:80] or "render"
+            return self._send(200, data, ctype, {
+                "Content-Security-Policy": ART_CSP,
+                "Cache-Control": "private, max-age=86400",   # a render never changes under its id
+                "Content-Disposition": 'inline; filename="%s.%s"' % (name, ext)})
         if path == "/api/state":
             return self._send(200, json.dumps(state_json()))
 

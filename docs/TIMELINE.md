@@ -229,6 +229,11 @@ they were noted. "Now → next" at the bottom is where things stand.
   - An unanswered command waits 3 minutes for the phone before it asks on the laptop (it was
     1 minute 50). Kiro's own limit on the check went up with it, to 200 seconds, so a command
     still never runs without an answer.
+  - A chat's pictures and write-ups open on the phone. Each shows as a card under the message
+    that made it instead of a line of code. A tap opens it full screen, with zoom, a swipe to the
+    chat's other pictures, and Save (drawings as PNGs). A picture button in the chat's top bar
+    lists everything the chat made. The server hands over only what Kiro's own records list for
+    a chat the phone can see, and a drawing opened by itself can't run anything.
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making
   folders, phone alerts, drafts and sending prompts with screenshots work on the home Wi-Fi, on
