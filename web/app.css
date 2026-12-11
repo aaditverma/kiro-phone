@@ -239,10 +239,13 @@ body.composing .view { padding-bottom: calc(var(--composer-h, 4rem) + 1rem); }
 .tucked { position: fixed; right: 0.75rem; z-index: 25; bottom: calc(env(safe-area-inset-bottom) + 1rem); min-height: 2.75rem; background: var(--amber); color: #000; border: none; border-radius: 62rem; padding: 0 1.125rem; font-size: 0.875rem; font-weight: 700; box-shadow: 0 0.25rem 0.875rem rgba(0, 0, 0, .5); }
 body.composing .tucked { bottom: calc(var(--composer-h, 4rem) + 0.75rem); }
 
-.ctl-name { font-size: 1.25rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ctl-sub { font-size: 0.875rem; color: var(--text2); margin-top: 0.125rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--line); }
-.ctl-row { display: flex; align-items: center; gap: 1rem; padding: 0.875rem 0 0.25rem; }
-.ctl-text { flex: 1; min-width: 0; }
+.ctl-head { display: flex; align-items: baseline; gap: 0.625rem; padding-bottom: 0.625rem; border-bottom: 1px solid var(--line); }
+.ctl-name { font-size: 1.25rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ctl-days { flex: none; font-size: 0.875rem; color: var(--text2); }
+.ctl-row { display: flex; align-items: center; gap: 1rem; padding: 0.75rem 0 0.125rem; }
+.ctl-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 0.625rem; }
+.ctl-note { font-size: 0.875rem; color: var(--text2); min-width: 0; }
+.ctl-note:empty { display: none; }
 .ctl-label { font-size: 1rem; font-weight: 600; }
 .ctl-desc { font-size: 0.875rem; color: var(--text2); margin-top: 0.125rem; line-height: 1.4; }
 .ctl-row.off .ctl-label, .ctl-label.faint { color: var(--text3); }

@@ -1129,7 +1129,7 @@ function renderControls() {
   var on = can && isOn(key);
   var name = projectName || "this workspace";
   el("ctl-name").textContent = projectName || "This workspace";
-  el("ctl-sub").textContent = can ? "Switches for this workspace" + (timeLeft() ? " \u00B7 " + timeLeft() : "") : "View only";
+  el("ctl-days").textContent = can ? timeLeft() : "View only";
   el("ctl-switches").hidden = !can;
   el("ctl-view").hidden = can;
   el("ctl-cmd").textContent = "approvals enable " + name;
@@ -1145,16 +1145,11 @@ function renderControls() {
   ps.className = "switch" + (prOn ? " on" : "");
   ps.disabled = !prCan && !prOn;
   ps.setAttribute("aria-checked", prOn ? "true" : "false");
-  var desc = "Send messages to its open chats.";
-  if (!onMac) desc = "Enable it on the Mac first: prompting enable " + name;
-  else if (!on && !prOn) desc = "Switch Approvals on first.";
-  else {
-    var cur = currentProject();
-    var bits = [];
-    if (cur && cur.promptLeftDays) bits.push(cur.promptLeftDays);
-    if (promptLeftToday != null) bits.push(promptLeftToday + (promptLeftToday === 1 ? " message" : " messages") + " left today");
-    if (bits.length) desc += " " + cap(bits.join(" \u00B7 ")) + ".";
-  }
+  // one small note beside Prompting: the messages left today, or why the switch is greyed
+  var desc = "";
+  if (!onMac) desc = "Not enabled on the Mac";
+  else if (!on && !prOn) desc = "Needs Approvals on";
+  else if (promptLeftToday != null) desc = promptLeftToday + (promptLeftToday === 1 ? " prompt" : " prompts") + " left";
   el("pr-desc").textContent = desc;
   el("pr-label").className = "ctl-label" + (prCan || prOn ? "" : " faint");
 }

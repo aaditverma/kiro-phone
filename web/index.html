@@ -56,21 +56,14 @@
 <div id="ctl-scrim" class="ctl-scrim"></div>
 <section id="ctl-sheet" class="ctl-sheet" role="dialog" aria-label="Approvals and Prompting">
   <div class="grabber"></div>
-  <div id="ctl-name" class="ctl-name">Chats</div>
-  <div id="ctl-sub" class="ctl-sub">Switches for this workspace</div>
+  <div class="ctl-head"><div id="ctl-name" class="ctl-name">Chats</div><div id="ctl-days" class="ctl-days"></div></div>
   <div id="ctl-switches">
     <div class="ctl-row">
-      <div class="ctl-text">
-        <div id="appr-label" class="ctl-label">Approvals</div>
-        <div id="appr-desc" class="ctl-desc">Commands from its chats come to your phone. Off: they ask on the laptop.</div>
-      </div>
+      <div class="ctl-text"><div id="appr-label" class="ctl-label">Approvals</div></div>
       <button id="appr-switch" class="switch" role="switch" aria-checked="false" aria-labelledby="appr-label"><span class="knob"></span></button>
     </div>
     <div class="ctl-row">
-      <div class="ctl-text">
-        <div id="pr-label" class="ctl-label">Prompting</div>
-        <div id="pr-desc" class="ctl-desc">Send messages to its open chats.</div>
-      </div>
+      <div class="ctl-text"><div id="pr-label" class="ctl-label">Prompting</div><div id="pr-desc" class="ctl-note"></div></div>
       <button id="pr-switch" class="switch" role="switch" aria-checked="false" aria-labelledby="pr-label" disabled><span class="knob"></span></button>
     </div>
   </div>
@@ -79,7 +72,6 @@
     <div class="ctl-desc">You can read its chats here. To approve or prompt, run this on the Mac first:</div>
     <div id="ctl-cmd" class="ctl-cmd mono"></div>
   </div>
-  <div class="ctl-hint">Tap outside, or swipe down, to close</div>
 </section>
 
 <!-- command approval, per chat; slides up over that chat -->

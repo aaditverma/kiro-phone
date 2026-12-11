@@ -147,7 +147,7 @@ function check(name, ok, info) {
   await flush();
   check("alpha: the button says Off (grey)", btn().indexOf("off") >= 0 && btnLabel() === "Off", btn() + " / " + btnLabel());
   check("alpha: switch enabled and off though main is on", sw().disabled === false && !isOnSwitch(), sw().className);
-  check("alpha: the sheet shows the days left", byId["ctl-sub"].textContent.indexOf("7 days left") >= 0, byId["ctl-sub"].textContent);
+  check("alpha: the days left sit beside the workspace name", byId["ctl-days"].textContent.indexOf("7 days left") >= 0, byId["ctl-days"].textContent);
   check("alpha: switches shown, no Mac command", byId["ctl-switches"].hidden === false && byId["ctl-view"].hidden === true);
   sw().onclick();
   await flush();
@@ -168,7 +168,7 @@ function check(name, ok, info) {
   ctx.selectProject("mn", "main");
   await flush();
   check("main: switch shows on, button On", isOnSwitch() && sw().disabled === false && btnLabel() === "On", sw().className);
-  check("main: no days left in its sheet", byId["ctl-sub"].textContent === "Switches for this workspace", byId["ctl-sub"].textContent);
+  check("main: no days left in its sheet", byId["ctl-days"].textContent === "", byId["ctl-days"].textContent);
   sw().onclick();
   await flush();
   const last2 = posts[posts.length - 1] || {};
