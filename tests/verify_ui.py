@@ -84,7 +84,8 @@ try:
     check("found a real chat in the main workspace to tag", real_id is not None, str(real_id))
 
     _, body = req("/?token=" + TOKEN)
-    for marker in ['id="chips"', 'id="footer"', 'id="sheet"', 'id="scrim"', 'id="appr-switch"', 'id="conn"', 'id="tucked"']:
+    for marker in ['id="chips"', 'id="hbtn"', 'id="ctl-sheet"', 'id="hero"', 'id="sheet"', 'id="scrim"',
+                   'id="appr-switch"', 'id="conn"', 'id="tucked"']:
         check("page has " + marker, marker in body)
     check("active-btn removed", 'id="active-btn"' not in body)
     check("app.js loads", req("/app.js?token=" + TOKEN)[0] == 200)

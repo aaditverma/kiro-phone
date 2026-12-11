@@ -27,7 +27,16 @@ var toastTimer = null;
 
 var promptOnKeys = [];    // projects whose Prompting switch is on
 var promptableKeys = [];  // projects enabled for prompting on the Mac (not lapsed)
+var promptLeftToday = null;  // messages from the phone left today (all workspaces)
 var drafts = {};          // chat id -> what you've typed in its message box
+var draftsOnMac = true;   // drafts are kept on the Mac; false once an older server says it can't
+var draftTimer = null;    // saves the open chat's draft a second after typing stops
+var draftWasSaved = false;   // the open chat had a draft waiting when it opened: the box stays violet
+var attachments = [];     // screenshots waiting to go with the next message (3 at most)
+var openSteps = new Set();   // folded step lines the user opened
+var lastDetail = null;    // the open chat, as last shown
+var pendingAt = Date.now();  // when `pending` arrived; each one's `left` counts down from then
+var countdowns = [];      // the Needs you cards' timers, ticked every second
 var sending = false;      // a message is on its way to the Mac
 var composeError = "";    // why the last Send didn't go (shown under the box)
 var lastSend = null;      // the open chat's send state from the server
@@ -50,7 +59,7 @@ function loadFilter() { try { return localStorage.getItem("kp_filter") || "all";
 function saveFilter() { try { localStorage.setItem("kp_filter", filter); } catch (e) {} }
 function loadProjectKey() { try { return localStorage.getItem("kp_project") || null; } catch (e) { return null; } }
 function saveProjectKey() { try { if (projectKey) localStorage.setItem("kp_project", projectKey); } catch (e) {} }
-function setHeading() { el("heading").textContent = projectName || "Chats"; }
+function setHeading() { el("heading").textContent = projectName || "Chats"; el("hero-name").textContent = projectName || "Chats"; }
 
 function setConn(ok) { el("conn").className = "conn " + (ok ? "ok" : "bad"); }
 
@@ -70,23 +79,95 @@ function text(tag, cls, s) {
   if (s != null) e.textContent = s;
   return e;
 }
-function pill(state) {
-  var labels = { working: "Working", waiting: "Needs you", idle: "Idle" };
-  return text("span", "pill " + state, labels[state] || state);
+function cap(s) { s = String(s || ""); return s.charAt(0).toUpperCase() + s.slice(1); }
+function oneLine(s, n) { s = String(s || "").replace(/\s+/g, " ").trim(); return n && s.length > n ? s.slice(0, n) : s; }
+function shortAgo(s) { s = String(s || ""); return s === "just now" ? "now" : s.replace(/ ago$/, ""); }
+// The start of this chat's draft: kept on the Mac, or (an older server) on this phone only.
+function draftOf(c) { return c.draft || (!draftsOnMac && drafts[c.id] && drafts[c.id].trim() ? oneLine(drafts[c.id], 80) : null) || null; }
+
+// A chat's one status line: amber needs you, blue working, green New reply (until you open it
+// on the phone), violet draft, grey otherwise. A draft on a chat whose line says something else
+// gets a small "Draft" at the end.
+function statusLine(c) {
+  var lead = null, rest = "", cls = "idle";
+  var d = draftOf(c);
+  if (c.state === "waiting") { cls = "waiting"; lead = c.waiting ? cap(c.waiting) : "Approve a command"; }
+  else if (c.state === "working") { cls = "working"; lead = c.activity ? cap(c.activity) : "Working"; }
+  else if (c.newReply) { cls = "newreply"; lead = "New reply"; rest = c.preview ? " \u00B7 " + c.preview : ""; }
+  else if (d) { cls = "draft"; lead = "Draft:"; rest = " " + d; }
+  else { rest = c.preview || ""; }
+  var line = text("div", "status " + cls);
+  var t = text("span", "st-text");
+  if (lead) t.appendChild(text("span", "st-lead", lead));
+  if (rest) t.appendChild(document.createTextNode(rest));
+  line.appendChild(t);
+  if (d && cls !== "draft") line.appendChild(text("span", "st-draft", "Draft"));
+  return line;
 }
 
 function makeCard(c) {
-  var card = text("button", "card");
+  var card = text("button", "card" + (c.state === "waiting" ? " waiting" : ""));
   attachLongPress(card, c);
   var top = text("div", "card-top");
   top.appendChild(text("span", "title", c.title));
-  top.appendChild(text("span", "when", c.ago));
+  top.appendChild(text("span", "when", shortAgo(c.ago)));
   card.appendChild(top);
-  card.appendChild(pill(c.state));
-  if (c.state === "waiting" && c.waiting) card.appendChild(text("div", "wait-line", "Needs you · " + c.waiting));
-  else if (c.state === "working" && c.activity) card.appendChild(text("div", "line activity", c.activity));
-  else if (c.preview) card.appendChild(text("div", "line", c.preview));
+  card.appendChild(statusLine(c));
   return card;
+}
+
+// ---- a waiting command on the home screen: allow or reject it there, or open its chat ----
+function clock(s) {
+  if (s == null || isNaN(s)) return "";
+  s = Math.max(0, Math.round(s));
+  return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2);
+}
+function secsLeft(p) { return (p && typeof p.left === "number") ? p.left - (Date.now() - pendingAt) / 1000 : null; }
+
+function waitCard(p) {
+  var card = text("div", "wcard");
+  var top = text("div", "wc-top");
+  var chatBtn = text("button", "wc-chat", p.chatTitle || "a chat");
+  var left = text("span", "wc-left", clock(secsLeft(p)));
+  countdowns.push({ el: left, p: p });
+  top.appendChild(chatBtn);
+  top.appendChild(left);
+  var row = text("div", "wc-row");
+  var cmd = text("button", "wc-cmd mono", oneLine(p.command, 300));
+  var allow = text("button", "wc-btn wc-allow");
+  var reject = text("button", "wc-btn wc-reject");
+  allow.setAttribute("aria-label", "Allow: " + oneLine(p.command, 80));
+  reject.setAttribute("aria-label", "Reject: " + oneLine(p.command, 80));
+  row.appendChild(cmd);
+  row.appendChild(allow);
+  row.appendChild(reject);
+  card.appendChild(top);
+  card.appendChild(row);
+  var open = function () { if (p.chatId) openDetail(p.chatId); };
+  chatBtn.onclick = open;
+  cmd.onclick = open;
+  allow.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); decideFromList(p, "allow", allow, reject); };
+  reject.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); decideFromList(p, "deny", allow, reject); };
+  return card;
+}
+
+function decideFromList(p, decision, a, r) {
+  a.disabled = r.disabled = true;
+  post("/api/decide", { id: p.id, decision: decision }).then(function (res) {
+    pending = pending.filter(function (x) { return x.id !== p.id; });
+    if (res && res.ok === false) showToast("That one had already moved to the laptop.");
+    if (openId === null) renderList(lastData);
+    pollState();
+    pollList();
+  }).catch(function () { a.disabled = r.disabled = false; showToast("Couldn't reach the Mac. Try again."); });
+}
+
+function tick() {
+  countdowns.forEach(function (c) { c.el.textContent = clock(secsLeft(c.p)); });
+  if (shownId) {
+    var p = pending.filter(function (x) { return x.id === shownId; })[0];
+    if (p) renderSheetLeft(p, openId ? pendingFor(openId).length : 1);
+  }
 }
 
 // ---- move a chat to a folder (long-press a card; right-click on desktop) ----
@@ -393,6 +474,7 @@ function messageBody(it) {
 function groupState(chats) {
   if (chats.some(function (c) { return c.state === "waiting"; })) return "waiting";
   if (chats.some(function (c) { return c.state === "working"; })) return "working";
+  if (chats.some(function (c) { return c.newReply; })) return "newreply";
   return "";
 }
 
@@ -418,70 +500,125 @@ function section(key, name, chats) {
 }
 
 function chip(key, label, count, kind) {
-  var b = text("button", "chip" + (kind ? " " + kind : "") + (filter === key ? " sel" : ""));
-  if (kind) b.appendChild(text("span", "cdot"));
-  b.appendChild(text("span", null, count != null ? label + " " + count : label));
+  var b = text("button", "chip" + (kind ? " " + kind : "") + (count ? " has" : "") + (filter === key ? " sel" : ""),
+               count != null ? label + " " + count : label);
+  b.setAttribute("aria-pressed", filter === key ? "true" : "false");
   b.onclick = function () { filter = key; saveFilter(); renderList(lastData); };
   return b;
 }
 
+// What the Needs you section lists: each command waiting for the phone (in this workspace), then
+// chats that wait for you some other way (a question, a laptop prompt).
+function needsItems(chats) {
+  var mine = {};
+  chats.forEach(function (c) { mine[c.id] = c; });
+  var key = currentKey();
+  var cmds = pending.filter(function (p) { return p.chatId ? !!mine[p.chatId] : (!!key && p.project === key); });
+  var withCmd = {};
+  cmds.forEach(function (p) { if (p.chatId) withCmd[p.chatId] = true; });
+  var others = chats.filter(function (c) { return c.state === "waiting" && !withCmd[c.id]; });
+  return { cmds: cmds, others: others, withCmd: withCmd };
+}
+
 function renderChips(chats) {
   var active = chats.filter(function (c) { return c.state === "working" || c.state === "waiting"; }).length;
-  var needs = chats.filter(function (c) { return c.state === "waiting"; }).length;
+  var n = needsItems(chats);
   var box = el("chips");
   box.innerHTML = "";
   box.appendChild(chip("all", "All", null, null));
   box.appendChild(chip("active", "Active", active, "active"));
-  box.appendChild(chip("needs", "Needs you", needs, "needs"));
+  box.appendChild(chip("needs", "Needs you", n.cmds.length + n.others.length, "needs"));
+  box.appendChild(chip("drafts", "Drafts", chats.filter(function (c) { return !!draftOf(c); }).length, "drafts"));
 }
 
-function renderFolders(data) {
-  var list = el("list");
+// The top of the home screen: the workspace, what needs you, and a short summary.
+function renderHero(chats) {
+  el("hero-name").textContent = projectName || "Chats";
+  var n = needsItems(chats);
+  var needs = el("hero-needs");
+  var c = n.cmds.length, o = n.others.length;
+  needs.hidden = !(c || o);
+  needs.textContent = c ? (c + (c === 1 ? " command needs you" : " commands need you"))
+                        : (o ? (o + (o === 1 ? " chat needs you" : " chats need you")) : "");
+  var parts = [];
+  var working = chats.filter(function (x) { return x.state === "working"; }).length;
+  var fresh = chats.filter(function (x) { return x.state === "idle" && x.newReply; }).length;
+  var dr = chats.filter(function (x) { return !!draftOf(x); }).length;
+  if (working) parts.push(working + " working");
+  if (fresh) parts.push(fresh + (fresh === 1 ? " new reply" : " new replies"));
+  if (dr) parts.push(dr + (dr === 1 ? " draft" : " drafts"));
+  if (!parts.length) parts.push(c || o ? chats.length + (chats.length === 1 ? " chat" : " chats") : "Nothing needs you");
+  el("hero-sum").textContent = parts.join(" \u00B7 ");
+}
+
+function secHead(name, cls) { return text("div", "sec-head" + (cls ? " " + cls : ""), name); }
+
+// All: what needs you first, then what's working, then your folders with the rest.
+function renderHome(data) {
   var chats = data.chats || [];
-  var folders = data.folders || [];
-  var byFolder = {};
-  chats.forEach(function (c) { var k = c.folderId || NONE; (byFolder[k] = byFolder[k] || []).push(c); });
   var frag = document.createDocumentFragment();
-  var left = timeLeft();
-  if (!foldersOn()) {   // no Session Folders on the Mac: one plain list, no folder headings
-    list.innerHTML = "";
-    chats.forEach(function (c) { frag.appendChild(makeCard(c)); });
-    list.appendChild(frag);
-    el("sub").className = "sub";
-    el("sub").textContent = chats.length + " " + (chats.length === 1 ? "chat" : "chats") + (left ? " \u00B7 " + left : "");
-    return;
+  var n = needsItems(chats);
+  var used = {};
+  if (n.cmds.length || n.others.length) {
+    frag.appendChild(secHead("Needs you", "needs"));
+    n.cmds.forEach(function (p) { frag.appendChild(waitCard(p)); });
+    n.others.forEach(function (c) { frag.appendChild(makeCard(c)); });
+    chats.forEach(function (c) { if (n.withCmd[c.id] || c.state === "waiting") used[c.id] = true; });
   }
-  folders.forEach(function (f) { if (byFolder[f.id] && byFolder[f.id].length) frag.appendChild(section(f.id, f.name, byFolder[f.id])); });
-  if (byFolder[NONE] && byFolder[NONE].length) frag.appendChild(section(NONE, "No folder", byFolder[NONE]));
-  list.innerHTML = "";
-  list.appendChild(frag);
-  el("sub").className = "sub";
-  el("sub").textContent = chats.length + " " + (chats.length === 1 ? "chat" : "chats") + " \u00B7 " +
-    (left || (folders.length + " " + (folders.length === 1 ? "folder" : "folders")));
+  var working = chats.filter(function (c) { return !used[c.id] && c.state === "working"; });
+  if (working.length) {
+    frag.appendChild(secHead("Working"));
+    working.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
+  }
+  var rest = chats.filter(function (c) { return !used[c.id]; });
+  if (!foldersOn()) {   // no Session Folders on the Mac: one plain list, no folder headings
+    if (rest.length && frag.children && frag.children.length) frag.appendChild(secHead("Chats"));
+    rest.forEach(function (c) { frag.appendChild(makeCard(c)); });
+  } else {
+    var byFolder = {};
+    rest.forEach(function (c) { var k = c.folderId || NONE; (byFolder[k] = byFolder[k] || []).push(c); });
+    (data.folders || []).forEach(function (f) { if (byFolder[f.id] && byFolder[f.id].length) frag.appendChild(section(f.id, f.name, byFolder[f.id])); });
+    if (byFolder[NONE] && byFolder[NONE].length) frag.appendChild(section(NONE, "No folder", byFolder[NONE]));
+  }
+  el("list").innerHTML = "";
+  el("list").appendChild(frag);
 }
 
-function renderFlat(data, pred, emptyMsg, label) {
+function renderFlat(sel, emptyMsg) {
   var list = el("list");
-  var rank = { waiting: 0, working: 1, idle: 2 };
-  var sel = (data.chats || []).filter(pred).sort(function (a, b) { return (rank[a.state] || 9) - (rank[b.state] || 9); });
   list.innerHTML = "";
   if (!sel.length) list.appendChild(text("div", "empty", emptyMsg));
   else sel.forEach(function (c) { list.appendChild(makeCard(c)); });
-  el("sub").className = "sub";
-  el("sub").textContent = sel.length + " " + (sel.length === 1 ? "chat" : "chats") + " " + label;
+}
+
+function renderNeeds(chats) {
+  var n = needsItems(chats);
+  var list = el("list");
+  list.innerHTML = "";
+  if (!n.cmds.length && !n.others.length) { list.appendChild(text("div", "empty", "Nothing needs you right now.")); return; }
+  n.cmds.forEach(function (p) { list.appendChild(waitCard(p)); });
+  n.others.forEach(function (c) { list.appendChild(makeCard(c)); });
 }
 
 function renderList(data) {
-  renderChips(data.chats || []);
-  if (!(data.chats || []).length) {
+  var chats = data.chats || [];
+  countdowns = [];
+  renderChips(chats);
+  renderHero(chats);
+  if (!chats.length) {
     el("list").innerHTML = "";
     el("list").appendChild(text("div", "empty", "No chats for this project yet."));
-    el("sub").textContent = "this project";
     return;
   }
-  if (filter === "active") renderFlat(data, function (c) { return c.state === "working" || c.state === "waiting"; }, "Nothing is working or waiting right now.", "working or waiting");
-  else if (filter === "needs") renderFlat(data, function (c) { return c.state === "waiting"; }, "Nothing needs you right now.", "need you");
-  else renderFolders(data);
+  var rank = { waiting: 0, working: 1, idle: 2 };
+  if (filter === "active") {
+    renderFlat(chats.filter(function (c) { return c.state === "working" || c.state === "waiting"; })
+      .sort(function (a, b) { return (rank[a.state] || 9) - (rank[b.state] || 9); }), "Nothing is working or waiting right now.");
+  } else if (filter === "needs") renderNeeds(chats);
+  else if (filter === "drafts") {
+    renderFlat(chats.filter(function (c) { return !!draftOf(c); })
+      .sort(function (a, b) { return (b.draftAt || 0) - (a.draftAt || 0); }), "No drafts right now.");
+  } else renderHome(data);
 }
 
 function pollList() {
@@ -498,13 +635,15 @@ function pollList() {
 function pendingFor(id) { return pending.filter(function (p) { return p.chatId && p.chatId === id; }); }
 
 function detailStatus(d) {
-  if (pendingFor(d.id).length) return { cls: "waiting", text: "Needs you · approve a command" };
-  if (d.state === "working") return { cls: "working", text: "Working" + (d.activity ? " · " + d.activity : "") };
-  if (d.state === "waiting") return { cls: "waiting", text: "Needs you · " + (d.waiting || "approve a command") };
-  return { cls: "", text: "Idle · last active " + d.ago };
+  var mine = pendingFor(d.id).length;
+  if (mine) return { cls: "waiting", text: mine > 1 ? mine + " commands to approve" : "Approve a command" };
+  if (d.state === "working") return { cls: "working", text: d.activity ? cap(d.activity) : "Working" };
+  if (d.state === "waiting") return { cls: "waiting", text: cap(d.waiting || "approve a command") };
+  return { cls: "", text: "Finished " + d.ago };
 }
 
-// ---- the message box (Prompting) ----
+// ---- the message box (Prompting): grey when empty, blue while typing, violet while a draft
+// you left waits; no lines under it. Problems show as a toast. ----
 
 function setComposing(on) {
   if (document.body) document.body.className = on ? "composing" : "";
@@ -520,7 +659,7 @@ function renderComposer(s) {
   var note = s.show === "note";
   el("compose-note").hidden = !note;
   el("compose-box").hidden = note;
-  el("compose-hint").hidden = note;
+  el("attach-chips").hidden = note || !attachments.length;
   if (note) {
     el("compose-note-main").textContent = s.note || "";
     el("compose-note-sub").textContent = s.sub || "";
@@ -528,79 +667,234 @@ function renderComposer(s) {
     el("compose-note-cmd").textContent = s.cmd || "";
     return;
   }
-  var hint = el("compose-hint");
-  if (sending) { hint.className = "compose-hint"; hint.textContent = "Sending to the Mac\u2026"; }
-  else if (composeError) { hint.className = "compose-hint error"; hint.textContent = composeError; }
-  else { hint.className = "compose-hint" + (s.can ? "" : " busy"); hint.textContent = s.hint || ""; }
   updateSendButton();
 }
 
 function updateSendButton() {
   var b = el("compose-send");
-  var typed = (el("compose-text").value || "").trim().length > 0;
-  b.disabled = sending || !lastSend || !lastSend.can || !typed;
+  var t = el("compose-text");
+  var typed = (t.value || "").trim().length > 0;
+  b.disabled = sending || !lastSend || !lastSend.can || !(typed || attachments.length);
   b.textContent = sending ? "\u2026" : "Send";
+  el("attach").disabled = sending || attachments.length >= 3;
+  t.className = "compose-text" + (draftWasSaved && typed ? " draft" : "");
+}
+
+function sizeLabel(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
+function dropUrl(a) { try { if (a.url && window.URL && window.URL.revokeObjectURL) window.URL.revokeObjectURL(a.url); } catch (e) {} }
+
+function renderAttachments() {
+  var box = el("attach-chips");
+  box.innerHTML = "";
+  attachments.forEach(function (a, i) {
+    var c = text("div", "achip");
+    if (a.url) { var img = document.createElement("img"); img.src = a.url; img.alt = ""; c.appendChild(img); }
+    else c.appendChild(text("span", "athumb"));
+    var t = text("div", "achip-text");
+    t.appendChild(text("span", "achip-name", a.name));
+    t.appendChild(text("span", "achip-size", sizeLabel(a.size)));
+    c.appendChild(t);
+    var x = text("button", "achip-x");
+    x.setAttribute("aria-label", "Remove " + a.name);
+    x.onclick = function () { dropUrl(a); attachments.splice(i, 1); renderAttachments(); updateSendButton(); };
+    c.appendChild(x);
+    box.appendChild(c);
+  });
+  box.hidden = !attachments.length || el("compose-box").hidden;
+}
+
+function clearAttachments() { attachments.forEach(dropUrl); attachments = []; renderAttachments(); }
+
+function addAttachments(files) {
+  (files || []).forEach(function (f) {
+    if (attachments.length >= 3) { showToast("3 pictures at most in one message."); return; }
+    if (!/^image\/(png|jpeg|webp)$/.test(f.type || "")) { showToast("Only screenshots and photos (PNG, JPG or WebP) for now."); return; }
+    if (f.size > 10 * 1024 * 1024) { showToast("That picture is over 10 MB."); return; }
+    var url = null;
+    try { url = window.URL && window.URL.createObjectURL ? window.URL.createObjectURL(f) : null; } catch (e) {}
+    attachments.push({ file: f, name: f.name || "screenshot", size: f.size || 0, url: url });
+  });
+  renderAttachments();
+  updateSendButton();
+}
+
+// Each picture goes to the Mac first (into the chat's workspace); the message then names them.
+function uploadAll(id) {
+  var paths = [];
+  var chain = Promise.resolve();
+  attachments.forEach(function (a) {
+    chain = chain.then(function () {
+      return fetch("/api/upload?chat=" + encodeURIComponent(id), {
+        method: "POST", credentials: "same-origin", body: a.file,
+        headers: { "Content-Type": a.file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(a.name) },
+      }).then(function (r) {
+        if (r.status === 404) throw new Error("The Kiro Phone server on the Mac needs a restart before it can take pictures. Nothing was sent.");
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok) throw new Error(j.error || ("" + r.status));
+          paths.push(j.path);
+        });
+      });
+    });
+  });
+  return chain.then(function () { return paths; });
+}
+
+// Drafts: saved on the Mac a second after typing stops, and when you leave the chat.
+function saveDraftNow(id, val) {
+  drafts[id] = val;
+  (lastData.chats || []).forEach(function (c) { if (c.id === id) { c.draft = val.trim() ? oneLine(val, 80) : null; c.draftAt = Date.now() / 1000; } });
+  if (!draftsOnMac) return;
+  post("/api/draft", { chatId: id, text: val }).catch(function (e) {
+    if (e && (e.message === "not found" || e.message === "404")) draftsOnMac = false;   // an older server: keep it on the phone
+  });
+}
+function flushDraft() {
+  if (!draftTimer || openId === null) return;
+  clearTimeout(draftTimer);
+  draftTimer = null;
+  saveDraftNow(openId, el("compose-text").value || "");
 }
 
 function sendMessage() {
   if (openId === null || sending || !lastSend || !lastSend.can) return;
   var id = openId;
   var msg = (el("compose-text").value || "").trim();
-  if (!msg) return;
-  sending = true; composeError = "";
-  renderComposer(lastSend);
-  post("/api/prompt", { chatId: id, text: msg }).then(function () {
+  if (!msg && !attachments.length) return;
+  sending = true;
+  updateSendButton();
+  uploadAll(id).then(function (paths) {
+    var body = { chatId: id, text: msg };
+    if (paths.length) body.files = paths;
+    return post("/api/prompt", body);
+  }).then(function () {
     sending = false;
+    if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
     drafts[id] = "";
+    draftWasSaved = false;
+    (lastData.chats || []).forEach(function (c) { if (c.id === id) c.draft = null; });
+    clearAttachments();
     if (openId === id) el("compose-text").value = "";
     showToast("Sent to the chat on your Mac");
-    if (openId === id) { lastSend = Object.assign({}, lastSend, { can: false, hint: "Kiro is working. Send unlocks when it's done." }); renderComposer(lastSend); }
+    if (openId === id) { lastSend = Object.assign({}, lastSend, { can: false }); renderComposer(lastSend); }
     pollDetail(); pollState();
   }).catch(function (e) {
     sending = false;
-    composeError = (e && e.message && e.message.length > 3) ? e.message : "Couldn't send it. Try again.";
+    showToast((e && e.message && e.message.length > 3) ? e.message : "Couldn't send it. Try again.");
     if (openId === id) renderComposer(lastSend);
     pollDetail();
   });
 }
 
+// ---- the chat's messages: a turn's steps fold into one line; approvals stay in view ----
+
+var ATTACHED = "Attached from my phone (in this workspace; open them with your file reader):";
+function splitAttached(s) {
+  var i = s.indexOf(ATTACHED);
+  if (i < 0) return { text: s, files: [] };
+  var files = s.slice(i + ATTACHED.length).split("\n")
+    .map(function (l) { return l.replace(/^\s*-\s*/, "").trim(); }).filter(Boolean)
+    .map(function (p) { return p.replace(/^\.kiro-phone-uploads\//, "").replace(/^\d{4}-\d{2}-\d{2} \d{6} /, ""); });
+  return { text: s.slice(0, i).replace(/\s+$/, ""), files: files };
+}
+
+function isApproval(it) { return it.who === "act" && /^asked to approve /.test(it.text || ""); }
+
+function messageEl(it) {
+  var m = text("div", "msg " + it.who);
+  if (it.who === "you" || it.who === "kiro") {
+    var meta = text("div", "meta");
+    if (it.who === "you" && it.phone) {
+      var who = text("span", null, "You \u00B7 ");
+      who.appendChild(text("span", "phone", "from your phone"));
+      meta.appendChild(who);
+    } else {
+      meta.appendChild(text("span", null, it.who === "you" ? "You" : "Kiro"));
+    }
+    meta.appendChild(text("span", null, it.ago || ""));
+    m.appendChild(meta);
+    var parts = it.who === "you" ? splitAttached(it.text || "") : { text: it.text || "", files: [] };
+    if (parts.text) m.appendChild(messageBody({ id: it.id, text: parts.text }));
+    if (parts.files.length) {
+      var fl = text("div", "msg-files");
+      parts.files.forEach(function (f) { var c = text("div", "mfile"); c.appendChild(text("span", null, f)); fl.appendChild(c); });
+      m.appendChild(fl);
+    }
+  } else if (isApproval(it)) {
+    m.className = "msg wait";
+    m.appendChild(text("div", null, cap(it.text)));
+  } else {
+    m.appendChild(text("div", null, it.text));
+  }
+  return m;
+}
+
+function stepsBlock(group, live) {
+  var key = group[0].id;
+  var open = openSteps.has(key);
+  var n = group.length;
+  var wrap = text("div", "steps-wrap");
+  var btn = text("button", "steps " + (live ? "live" : "done") + (open ? " open" : ""));
+  var t = text("span", "st-text");
+  if (live) {
+    t.appendChild(text("span", "st-lead", cap(group[n - 1].text || "working")));
+    t.appendChild(document.createTextNode(" \u00B7 " + n + (n === 1 ? " step so far" : " steps so far")));
+  } else {
+    t.appendChild(text("span", "st-lead", "Ran " + n + (n === 1 ? " step" : " steps")));
+    t.appendChild(document.createTextNode(open ? "" : " \u00B7 tap to see " + (n === 1 ? "it" : "them")));
+  }
+  btn.appendChild(t);
+  btn.appendChild(text("span", "steps-chev"));
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+  btn.onclick = function () {
+    if (openSteps.has(key)) openSteps.delete(key); else openSteps.add(key);
+    renderDetail.sig = null;
+    if (lastDetail) renderDetail(lastDetail);
+  };
+  wrap.appendChild(btn);
+  if (open) {
+    var list = text("div", "steps-list");
+    group.forEach(function (g) { list.appendChild(text("div", "msg act", cap(g.text))); });
+    wrap.appendChild(list);
+  }
+  return wrap;
+}
+
 function renderDetail(d) {
+  lastDetail = d;
   el("heading").textContent = d.title;
   var st = detailStatus(d);
   el("sub").className = "sub " + st.cls;
   el("sub").textContent = st.text;
+  var firstForChat = renderDetail.curId !== d.id;
+  // a draft waiting on the Mac goes back in the box when the chat opens
+  if (firstForChat && typeof d.draft === "string" && d.draft && !(el("compose-text").value || "").trim()) {
+    el("compose-text").value = d.draft;
+    drafts[d.id] = d.draft;
+    draftWasSaved = true;
+  }
   renderComposer(d.send);
 
   var items = d.timeline || [];
   var last = items.length ? items[items.length - 1] : null;
   var phones = items.filter(function (it) { return it.phone; }).length;
-  var sig = d.id + "|" + items.length + "|" + (last ? last.who + last.text.length : "") + "|" + phones;
-  var firstForChat = renderDetail.curId !== d.id;
+  var sig = d.id + "|" + items.length + "|" + (last ? last.who + last.text.length : "") + "|" + phones + "|" + d.state;
   if (!firstForChat && sig === renderDetail.sig) return;
 
   var atBottom = (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - 140);
   var prevY = window.scrollY;
   var tl = el("timeline");
   tl.innerHTML = "";
-  items.forEach(function (it) {
-    var m = text("div", "msg " + it.who);
-    if (it.who === "you" || it.who === "kiro") {
-      var meta = text("div", "meta");
-      if (it.who === "you" && it.phone) {
-        var who = text("span", null, "You \u00B7 ");
-        who.appendChild(text("span", "phone", "from your phone"));
-        meta.appendChild(who);
-      } else {
-        meta.appendChild(text("span", null, it.who === "you" ? "You" : "Kiro"));
-      }
-      meta.appendChild(text("span", null, it.ago || ""));
-      m.appendChild(meta);
-      m.appendChild(messageBody(it));
-    } else {
-      m.appendChild(text("div", null, it.text));
+  var i = 0;
+  while (i < items.length) {
+    if (items[i].who === "act" && !isApproval(items[i])) {
+      var group = [];
+      while (i < items.length && items[i].who === "act" && !isApproval(items[i])) { group.push(items[i]); i++; }
+      tl.appendChild(stepsBlock(group, d.state === "working" && i === items.length));
+      continue;
     }
-    tl.appendChild(m);
-  });
+    tl.appendChild(messageEl(items[i]));
+    i++;
+  }
   renderDetail.curId = d.id;
   renderDetail.sig = sig;
   if (firstForChat || atBottom) window.scrollTo(0, document.body.scrollHeight);
@@ -613,13 +907,19 @@ function pollDetail() {
 }
 
 function openDetail(id) {
-  if (openId !== null) drafts[openId] = el("compose-text").value || "";
+  if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; }
   openId = id;
   expandedIds = new Set();
+  openSteps = new Set();
   renderDetail.curId = null;
-  composeError = ""; lastSend = null;
-  el("compose-text").value = drafts[id] || "";
+  lastSend = null; lastDetail = null;
+  draftWasSaved = false;
+  clearAttachments();
+  // drafts kept on the Mac fill the box when the chat arrives; an older server: this phone's copy
+  el("compose-text").value = draftsOnMac ? "" : (drafts[id] || "");
   el("composer").hidden = true; setComposing(false);
+  el("top").className = "";
+  el("hero").hidden = true;
   el("chips").hidden = true;
   el("list").hidden = true;
   el("detail").hidden = false;
@@ -631,18 +931,23 @@ function openDetail(id) {
 }
 
 function closeDetail() {
-  if (openId !== null) drafts[openId] = el("compose-text").value || "";
+  if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; }
   openId = null;
   tucked = false;
-  composeError = ""; lastSend = null;
+  lastSend = null; lastDetail = null;
+  draftWasSaved = false;
+  clearAttachments();
   el("composer").hidden = true; setComposing(false);
   el("detail").hidden = true;
   el("list").hidden = false;
   el("chips").hidden = false;
+  el("hero").hidden = false;
+  el("top").className = "home";
   el("back").hidden = true;
   el("menu").hidden = false;
   setHeading();
   renderSheet();
+  if (lastData) renderList(lastData);
   restart(pollList, LIST_POLL);
 }
 
@@ -766,29 +1071,74 @@ function timeLeft() {
   return cur && cur.until && cur.left ? cur.left : "";
 }
 
-function renderFooter() {
+// The header button (top right, every screen) says where this workspace stands: green On,
+// grey Off, or View only. Tapping it opens the sheet with its Approvals and Prompting switches.
+function renderFooter() { renderHeaderButton(); renderControls(); }   // (the name from when they sat in a footer)
+
+function renderHeaderButton() {
   var can = currentApprovable();
   appr = can && isOn(currentKey());
-  var on = appr;
-  el("footer").className = (on ? "" : "off") + (can ? "" : " view-only");
-  el("appr-dot").className = "appr-dot" + (on ? " on" : "");
-  el("appr-label").textContent = can ? "Approvals" : "View only";
+  var state = !can ? "view" : (appr ? "on" : "off");
+  el("hbtn").className = "hbtn " + state;
+  el("hbtn-label").textContent = state === "view" ? "View only" : (appr ? "On" : "Off");
+  el("hbtn").setAttribute("aria-label", (projectName || "This workspace") + ": " +
+    (state === "view" ? "view only" : (appr ? "approvals on" : "approvals off")) + ". Opens its switches.");
+}
+
+function renderControls() {
+  var can = currentApprovable();
+  var key = currentKey();
+  var on = can && isOn(key);
+  var name = projectName || "this workspace";
+  el("ctl-name").textContent = projectName || "This workspace";
+  el("ctl-sub").textContent = can ? "Switches for this workspace" + (timeLeft() ? " \u00B7 " + timeLeft() : "") : "View only";
+  el("ctl-switches").hidden = !can;
+  el("ctl-view").hidden = can;
+  el("ctl-cmd").textContent = "approvals enable " + name;
   var sw = el("appr-switch");
   sw.className = "switch" + (on ? " on" : "");
   sw.disabled = !can;
   sw.setAttribute("aria-checked", on ? "true" : "false");
-  sw.title = can ? "Approvals on/off" : "This project is view only";
   // Prompting: only where it's enabled on the Mac and Approvals is on
-  var key = currentKey();
   var prOn = !!key && promptOnKeys.indexOf(key) >= 0;
-  var prCan = !!key && promptableKeys.indexOf(key) >= 0 && on;
+  var onMac = !!key && promptableKeys.indexOf(key) >= 0;
+  var prCan = onMac && on;
   var ps = el("pr-switch");
-  ps.className = "switch pr" + (prOn ? " on" : "");
+  ps.className = "switch" + (prOn ? " on" : "");
   ps.disabled = !prCan && !prOn;
   ps.setAttribute("aria-checked", prOn ? "true" : "false");
-  ps.title = prCan || prOn ? "Prompting on/off" : (promptableKeys.indexOf(key) < 0
-    ? "Enable prompting on the Mac: prompting enable <name>" : "Switch Approvals on first");
-  el("pr-label").className = "appr-label pr-label" + (prCan || prOn ? "" : " faint");
+  var desc = "Send messages to its open chats.";
+  if (!onMac) desc = "Enable it on the Mac first: prompting enable " + name;
+  else if (!on && !prOn) desc = "Switch Approvals on first.";
+  else {
+    var cur = currentProject();
+    var bits = [];
+    if (cur && cur.promptLeftDays) bits.push(cur.promptLeftDays);
+    if (promptLeftToday != null) bits.push(promptLeftToday + " left today");
+    if (bits.length) desc += " " + cap(bits.join(" \u00B7 ")) + ".";
+  }
+  el("pr-desc").textContent = desc;
+  el("pr-label").className = "ctl-label" + (prCan || prOn ? "" : " faint");
+}
+
+function openControls() {
+  renderControls();
+  el("ctl-scrim").className = "ctl-scrim open";
+  el("ctl-sheet").className = "ctl-sheet open";
+}
+function closeControls() {
+  el("ctl-scrim").className = "ctl-scrim";
+  el("ctl-sheet").className = "ctl-sheet";
+}
+
+function renderSheetLeft(p, count) {
+  var box = el("sheet-left");
+  box.innerHTML = "";
+  var s = secsLeft(p);
+  var more = (count || 0) > 1 ? " \u00B7 " + (count - 1) + " more after this" : "";
+  if (s == null) { box.textContent = "Started " + (p.ago || "just now") + more; return; }   // a server from before the countdown
+  box.appendChild(text("span", "t", clock(s) + " left"));
+  box.appendChild(document.createTextNode(", then it asks on the laptop" + more));
 }
 
 function renderSheet() {
@@ -798,12 +1148,15 @@ function renderSheet() {
   el("sheet").className = "sheet" + (open ? " open" : "");
   var showTucked = !!openId && mine.length > 0 && tucked;
   el("tucked").hidden = !showTucked;
-  if (showTucked) el("tucked").textContent = mine.length + " waiting · Review";
+  if (showTucked) el("tucked").textContent = mine.length + " waiting \u00B7 Review";
   if (open) {
     var p = mine[0];
     shownId = p.id;
+    el("sheet-where").textContent = (p.chatTitle || "a chat") + (p.projectName ? " \u00B7 " + p.projectName : "");
     el("sheet-cmd").textContent = p.command;
-    el("sheet-ctx").textContent = (mine.length > 1 ? (mine.length - 1) + " more after this · " : "") + "started " + p.ago;
+    el("sheet-desc").hidden = !p.desc;
+    el("sheet-desc").textContent = p.desc || "";
+    renderSheetLeft(p, mine.length);
     el("allow").disabled = el("reject").disabled = false;
   } else if (!mine.length) {
     shownId = null;
@@ -814,8 +1167,10 @@ function applyState(st, fromList) {
   var was = onKeys.slice().sort().join(",");
   onKeys = (st && st.on) || [];
   pending = (st && st.pending) || [];
+  pendingAt = Date.now();
   promptOnKeys = (st && st.promptOn) || [];
   promptableKeys = (st && st.promptable) || [];
+  promptLeftToday = (st && typeof st.promptLeft === "number") ? st.promptLeft : null;
   renderFooter();
   renderSheet();
   if (onKeys.slice().sort().join(",") !== was) renderDrawer();  // keep the drawer's On/Off tags current
@@ -866,11 +1221,23 @@ el("pr-switch").onclick = function () {
   }).catch(function () { pollState(); });
 };
 el("compose-text").addEventListener("input", function () {
-  if (openId !== null) drafts[openId] = el("compose-text").value || "";
-  if (composeError) { composeError = ""; renderComposer(lastSend); }
+  if (openId === null) return;
+  var id = openId, val = el("compose-text").value || "";
+  drafts[id] = val;
+  if (!val.trim()) draftWasSaved = false;   // emptied: the draft is gone, the box isn't violet
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = setTimeout(function () { draftTimer = null; saveDraftNow(id, val); }, 1000);
   updateSendButton();
 });
 el("compose-send").onclick = sendMessage;
+el("attach").onclick = function () { if (!el("attach").disabled && el("attach-input").click) el("attach-input").click(); };
+el("attach-input").addEventListener("change", function () {
+  var input = el("attach-input");
+  addAttachments(Array.prototype.slice.call(input.files || []));
+  input.value = "";
+});
+el("hbtn").onclick = openControls;
+el("ctl-scrim").onclick = closeControls;
 el("disconnect").onclick = function () {
   // Log out: the server drops the unlock cookie; reloading lands on the key
   // screen when off-network, or just reopens the app at home. Approvals are
@@ -890,6 +1257,14 @@ el("move-scrim").onclick = closeMove;
   var sh = el("move-sheet");
   sh.addEventListener("touchstart", function (e) { sy = e.touches[0].clientY; }, { passive: true });
   sh.addEventListener("touchmove", function (e) { if (sy != null && e.touches[0].clientY - sy > 60) { sy = null; closeMove(); } }, { passive: true });
+  sh.addEventListener("touchend", function () { sy = null; }, { passive: true });
+})();
+
+(function () {
+  var sy = null;
+  var sh = el("ctl-sheet");
+  sh.addEventListener("touchstart", function (e) { sy = e.touches[0].clientY; }, { passive: true });
+  sh.addEventListener("touchmove", function (e) { if (sy != null && e.touches[0].clientY - sy > 60) { sy = null; closeControls(); } }, { passive: true });
   sh.addEventListener("touchend", function () { sy = null; }, { passive: true });
 })();
 
@@ -927,5 +1302,6 @@ pollProjects();
 setInterval(pollProjects, 6000);
 restart(pollList, LIST_POLL);
 setInterval(pollState, STATE_POLL);
+setInterval(tick, 1000);   // the countdowns
 pollState();
 if (openLink) openFromLink(openLink);

@@ -45,6 +45,7 @@ const server = { on: new Set(), promptOn: new Set(), promptable: new Set(["mn"])
 const posts = [];
 let sendState = { show: "box", can: true, hint: "Goes into this chat on your Mac \u00B7 7 of 10 left today" };
 let promptReply = { status: 200, body: { ok: true, left: 6 } };
+const savedDrafts = {};   // the fake Mac's drafts.json
 const timeline = [
   { id: "1", who: "you", text: "first", ago: "5m ago" },
   { id: "2", who: "kiro", text: "done", ago: "4m ago" },
@@ -67,13 +68,15 @@ function fetch(url, opts) {
       return reply({ project: body.project, on: server.promptOn.has(body.project) });
     }
     if (url === "/api/prompt") return reply(promptReply.body, promptReply.status);
+    if (url === "/api/draft") { if ((body.text || "").trim()) savedDrafts[body.chatId] = body.text; else delete savedDrafts[body.chatId]; return reply({ ok: true }); }
     return reply({});
   }
   if (url === "/api/projects") return reply({ projects: PROJECTS.map((p) => Object.assign({}, p, { on: server.on.has(p.key) })) });
   if (url.indexOf("/api/chats") === 0) return reply({ chats: [], folders: [], project: { key: "mn", approvable: true, left: "no expiry" }, state: stateNow() });
   if (url.indexOf("/api/chat?") === 0) {
     const id = decodeURIComponent(url.split("id=")[1]);
-    return reply({ id, title: "chat " + id, state: "idle", ago: "1m ago", timeline, project: "mn", projectName: "main", send: sendState });
+    return reply({ id, title: "chat " + id, state: "idle", ago: "1m ago", timeline, project: "mn", projectName: "main", send: sendState,
+                   draft: savedDrafts[id] || "" });
   }
   if (url === "/api/state") return reply(stateNow());
   return Promise.reject(new Error("unexpected " + url));
@@ -121,7 +124,8 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   ctx.openDetail("c1"); await flush();
   check("open chat: the box shows", byId.composer.hidden === false && byId["compose-box"].hidden === false, byId.composer.hidden);
   check("body marked composing (room for the box)", document.body.className === "composing", document.body.className);
-  check("hint shows today's count", byId["compose-hint"].textContent.indexOf("7 of 10 left today") >= 0, byId["compose-hint"].textContent);
+  check("no line under the box (the page never builds a hint)", !("compose-hint" in byId));
+  check("today's count is in the header button's sheet", byId["pr-desc"].textContent.indexOf("7 left today") >= 0, byId["pr-desc"].textContent);
   check("Send off while the box is empty", byId["compose-send"].disabled === true);
   type("fix the README");
   check("typing turns Send on", byId["compose-send"].disabled === false);
@@ -138,8 +142,7 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   ctx.pollDetail(); await flush();
   type("one more thing");
   check("working: Send greyed with text in the box", byId["compose-send"].disabled === true);
-  check("working: the hint says so", byId["compose-hint"].textContent.indexOf("working") >= 0 && byId["compose-hint"].className.indexOf("busy") >= 0,
-        byId["compose-hint"].className + " " + byId["compose-hint"].textContent);
+  check("typing a fresh message: the box isn't violet", byId["compose-text"].className === "compose-text", byId["compose-text"].className);
   byId["compose-send"].onclick(); await flush();
   check("working: tapping Send posts nothing", posts.filter((p) => p.url === "/api/prompt").length === 1);
 
@@ -148,17 +151,24 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   ctx.pollDetail(); await flush();
   promptReply = { status: 400, body: { error: "Kiro started working. Try again when it's done." } };
   byId["compose-send"].onclick(); await flush();
-  check("refused: the reason shows in red", byId["compose-hint"].className.indexOf("error") >= 0 && byId["compose-hint"].textContent.indexOf("started working") >= 0,
-        byId["compose-hint"].textContent);
+  check("refused: the reason shows in a toast", byId.toast.hidden === false && byId["toast-msg"].textContent.indexOf("started working") >= 0,
+        byId["toast-msg"].textContent);
   check("refused: the draft stays", byId["compose-text"].value === "one more thing", byId["compose-text"].value);
   promptReply = { status: 200, body: { ok: true, left: 5 } };
 
-  // 8. drafts are kept per chat
+  // 8. drafts are kept on the Mac, per chat
   ctx.openDetail("c2"); await flush();
+  const d1 = posts.filter((p) => p.url === "/api/draft").pop() || {};
+  check("leaving a chat saves its draft on the Mac", d1.body && d1.body.chatId === "c1" && d1.body.text === "one more thing", JSON.stringify(d1));
   check("another chat starts with an empty box", byId["compose-text"].value === "", byId["compose-text"].value);
   type("for c2");
   ctx.openDetail("c1"); await flush();
-  check("back on the first chat its draft is still there", byId["compose-text"].value === "one more thing", byId["compose-text"].value);
+  check("back on the first chat its draft is back from the Mac", byId["compose-text"].value === "one more thing", byId["compose-text"].value);
+  check("a draft you left: the box is violet", byId["compose-text"].className.indexOf("draft") >= 0, byId["compose-text"].className);
+  check("...and stays violet as you edit it", (type("one more thing!"), byId["compose-text"].className.indexOf("draft") >= 0), byId["compose-text"].className);
+  type("");
+  check("emptying the box: no longer violet", byId["compose-text"].className === "compose-text", byId["compose-text"].className);
+  type("one more thing");
 
   // 9. a note instead of the box
   sendState = { show: "note", note: "Prompting isn't enabled for main.", sub: "Enable it on the Mac:", cmd: "prompting enable main" };

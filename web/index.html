@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-<meta name="theme-color" content="#0B0E13" />
+<meta name="theme-color" content="#000000" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -14,17 +14,28 @@
 <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
-<header id="top">
-  <button id="menu" class="icon-btn" aria-label="Projects">&#9776;</button>
-  <button id="back" class="back" hidden>&larr;</button>
+<header id="top" class="home">
+  <button id="menu" class="icon-btn" aria-label="Projects"><span class="burger"></span></button>
+  <button id="back" class="icon-btn back" aria-label="Back to the chats" hidden><span class="arrow"></span></button>
   <div class="head-text">
     <h1 id="heading">Chats</h1>
     <div id="sub" class="sub">this project</div>
   </div>
   <span id="conn" class="conn" title="connection"></span>
+  <!-- this workspace's Approvals and Prompting: tap for its switches -->
+  <button id="hbtn" class="hbtn view" aria-haspopup="dialog" aria-controls="ctl-sheet">
+    <span id="hbtn-dot" class="hbtn-dot"></span><span id="hbtn-label" class="hbtn-label">View only</span><span class="hbtn-chev"></span>
+  </button>
 </header>
 
-<nav id="chips" class="chips"></nav>
+<!-- home only: the workspace, and what needs you -->
+<section id="hero" class="hero">
+  <div id="hero-name" class="hero-name">Chats</div>
+  <div id="hero-needs" class="hero-needs" hidden></div>
+  <div id="hero-sum" class="hero-sum"></div>
+</section>
+
+<nav id="chips" class="chips" aria-label="Show"></nav>
 
 <main id="list" class="view"></main>
 <main id="detail" class="view" hidden>
@@ -38,20 +49,53 @@
   <div id="projects" class="projects"></div>
   <div id="kiro-note" class="drawer-note kiro-note" hidden></div>
   <div class="drawer-note">Enable a workspace on the Mac:<span class="mono">approvals enable &lt;name&gt;</span></div>
+  <button id="disconnect" class="logout"><span class="logout-icon"></span><span>Log out</span></button>
 </nav>
+
+<!-- the header button's sheet: this workspace's switches -->
+<div id="ctl-scrim" class="ctl-scrim"></div>
+<section id="ctl-sheet" class="ctl-sheet" role="dialog" aria-label="Approvals and Prompting">
+  <div class="grabber"></div>
+  <div id="ctl-name" class="ctl-name">Chats</div>
+  <div id="ctl-sub" class="ctl-sub">Switches for this workspace</div>
+  <div id="ctl-switches">
+    <div class="ctl-row">
+      <div class="ctl-text">
+        <div id="appr-label" class="ctl-label">Approvals</div>
+        <div id="appr-desc" class="ctl-desc">Commands from its chats come to your phone. Off: they ask on the laptop.</div>
+      </div>
+      <button id="appr-switch" class="switch" role="switch" aria-checked="false" aria-labelledby="appr-label"><span class="knob"></span></button>
+    </div>
+    <div class="ctl-row">
+      <div class="ctl-text">
+        <div id="pr-label" class="ctl-label">Prompting</div>
+        <div id="pr-desc" class="ctl-desc">Send messages to its open chats.</div>
+      </div>
+      <button id="pr-switch" class="switch" role="switch" aria-checked="false" aria-labelledby="pr-label" disabled><span class="knob"></span></button>
+    </div>
+  </div>
+  <div id="ctl-view" class="ctl-view" hidden>
+    <div class="ctl-label">Not enabled on the Mac</div>
+    <div class="ctl-desc">You can read its chats here. To approve or prompt, run this on the Mac first:</div>
+    <div id="ctl-cmd" class="ctl-cmd mono"></div>
+  </div>
+  <div class="ctl-hint">Tap outside, or swipe down, to close</div>
+</section>
 
 <!-- command approval, per chat; slides up over that chat -->
 <div id="scrim" class="scrim"></div>
 <section id="sheet" class="sheet" aria-label="Command approval">
   <div class="grabber"></div>
   <div class="sheet-title">Wants to run a command</div>
+  <div id="sheet-where" class="sheet-where"></div>
   <div id="sheet-cmd" class="cmd mono"></div>
-  <div id="sheet-ctx" class="sheet-ctx"></div>
+  <div id="sheet-desc" class="sheet-desc" hidden></div>
+  <div id="sheet-left" class="sheet-left" aria-live="polite"></div>
   <div class="sheet-actions">
     <button id="allow" class="btn-allow">Allow</button>
     <button id="reject" class="btn-reject">Reject</button>
   </div>
-  <div class="sheet-hint">Swipe down to read the chat — it keeps waiting</div>
+  <div class="sheet-hint">Swipe down to read the chat. It keeps waiting.</div>
 </section>
 <button id="tucked" class="tucked" hidden></button>
 
@@ -68,29 +112,21 @@
   <button id="toast-undo" class="toast-undo">Undo</button>
 </div>
 
-<!-- send a message to the open chat (Prompting on); sits just above the footer -->
+<!-- send a message (and screenshots) to the open chat, where Prompting is on -->
 <section id="composer" class="composer" hidden aria-label="Send a message to this chat">
+  <div id="attach-chips" class="attach-chips" hidden></div>
   <div id="compose-box" class="compose-box">
-    <textarea id="compose-text" class="compose-text" rows="2" maxlength="4000" placeholder="Message this chat on your Mac" aria-label="Message"></textarea>
+    <button id="attach" class="attach" aria-label="Add a screenshot"><span class="plus"></span></button>
+    <input id="attach-input" class="attach-input" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden />
+    <textarea id="compose-text" class="compose-text" rows="2" maxlength="4000" placeholder="Message this chat" aria-label="Message"></textarea>
     <button id="compose-send" class="compose-send" disabled>Send</button>
   </div>
-  <div id="compose-hint" class="compose-hint" aria-live="polite"></div>
   <div id="compose-note" class="compose-note" hidden>
     <div id="compose-note-main" class="cn-main"></div>
     <div id="compose-note-sub" class="cn-sub"></div>
     <div id="compose-note-cmd" class="cn-cmd mono" hidden></div>
   </div>
 </section>
-
-<!-- always-on footer: approvals + prompting toggles, disconnect -->
-<footer id="footer" class="off">
-  <span id="appr-dot" class="appr-dot"></span>
-  <span id="appr-label" class="appr-label">Approvals</span>
-  <button id="appr-switch" class="switch" role="switch" aria-checked="false" title="Approvals on/off"><span class="knob"></span></button>
-  <span id="pr-label" class="appr-label pr-label">Prompting</span>
-  <button id="pr-switch" class="switch pr" role="switch" aria-checked="false" title="Prompting on/off" disabled><span class="knob"></span></button>
-  <button id="disconnect" class="disconnect">Disconnect</button>
-</footer>
 
 <script src="/app.js"></script>
 </body>

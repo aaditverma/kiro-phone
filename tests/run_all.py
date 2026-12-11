@@ -32,7 +32,7 @@ TESTS = [
     ("test_tunnel.py", "quick tunnel: sign-in paste box, new-address alert, taps open Chrome at the tunnel, bursts"),
     ("test_prompting.py", "prompting: Mac enable, switch rules, send checks, window hand-off, limit, lapse, restart"),
     ("test_batch_server.py", "batch: waiting command's countdown, New reply, drafts, screenshots"),
-    ("footer_check.js", "phone screens: footer switch and side-menu tags"),
+    ("header_check.js", "phone screens: header button, its sheet, side-menu tags, Log out"),
     ("prompt_check.js", "phone screens: Prompting switch, message box, greyed Send, notes, drafts, phone label"),
     ("md_render_check.js", "message formatting renders without errors"),
     ("move_check.js", "phone move sheet: long-press, folder list, Undo, toast, New folder form"),

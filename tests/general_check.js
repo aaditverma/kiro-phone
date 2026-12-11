@@ -84,8 +84,9 @@ const cards = (byId) => byId.list.children.filter((e) => e.className === "card")
   await flush();
   check("no Session Folders: no folder headings", headings(byId).length === 0, headings(byId).length);
   check("no Session Folders: every chat in one plain list", cards(byId).length === 2, cards(byId).length);
-  check("no Session Folders: the line under the name counts chats only",
-    byId.sub.textContent === "2 chats", byId.sub.textContent);
+  check("no Session Folders: the home's summary says nothing needs you",
+    byId["hero-sum"].textContent === "Nothing needs you" && byId["hero-name"].textContent === "projA",
+    byId["hero-name"].textContent + " / " + byId["hero-sum"].textContent);
   const card = cards(byId)[0];
   card.oncontextmenu({ preventDefault() {} });
   check("no Session Folders: a long press opens nothing", (byId["move-sheet"] || { className: "" }).className.indexOf("open") < 0);
@@ -95,8 +96,8 @@ const cards = (byId) => byId.list.children.filter((e) => e.className === "card")
   ({ ctx, byId } = load(chatsReply({ foldersAvailable: true }), PROJ));
   await flush();
   check("with Session Folders: folder headings as before", headings(byId).length === 2, headings(byId).length);
-  check("with Session Folders: the line under the name as before",
-    byId.sub.textContent === "2 chats \u00B7 1 folder", byId.sub.textContent);
+  check("with Session Folders: the home's summary is the same",
+    byId["hero-sum"].textContent === "Nothing needs you", byId["hero-sum"].textContent);
   const fcard = headings(byId)[0].children[1].children[0];
   fcard.oncontextmenu({ preventDefault() {} });
   check("with Session Folders: a long press opens Move to folder", byId["move-sheet"].className.indexOf("open") >= 0);
