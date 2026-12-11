@@ -298,8 +298,8 @@ def part_upload():
           path.endswith(".png") and "Screenshot" in path and not _re.search(r"[A-Za-z0-9_-]{24,}", path), path)
     s2, r2 = upload("a1", JPG, "IMG_1.jpeg")
     s3, r3 = upload("a1", WEBP, "x.webp")
-    check("JPG and WebP are taken, named by what they are", r2.get("path", "").endswith(".jpg") and r3.get("path", "").endswith(".webp"),
-          (r2, r3))
+    check("JPG and WebP are taken, named by what they are", s2 == 200 and s3 == 200 and
+          r2.get("path", "").endswith(".jpg") and r3.get("path", "").endswith(".webp"), (s2, r2, s3, r3))
     s, r = upload("a1", b"%PDF-1.7 not yet", "statement.pdf")
     check("a PDF is refused for now", s == 400 and "PNG" in (r.get("error") or ""), (s, r))
     s, r = upload("a1", PNG + b"\0" * 5000)

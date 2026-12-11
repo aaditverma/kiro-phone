@@ -422,11 +422,6 @@ def projects_list():
     return out
 
 
-def summarise(lines):
-    s = summarise_all(lines)
-    return s["label"], s["state"], s["preview"], s["activity"], s["last_ts"]
-
-
 def summarise_all(lines):
     pending = {}
     last_say = None
