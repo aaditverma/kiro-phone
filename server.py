@@ -181,7 +181,7 @@ HOOK_DIR = os.path.join(HOME, ".kiro", "hooks")
 HOOK_FILE = os.path.join(HOOK_DIR, "kiro-phone-gate.json")
 NO_HOOK = os.environ.get("KIRO_PHONE_NO_HOOK") == "1"
 ALLOW_ALL_YAML = "rules:\n  - capability: all\n    effect: allow\n"
-HOOK_TIMEOUT = 110   # seconds the gate waits for a phone decision before falling back to a laptop prompt
+HOOK_TIMEOUT = 180   # seconds the gate waits for a phone decision before falling back to a laptop prompt
 # The hook runs this on every tool call. The sh wrapper is a near-instant no-op
 # while Approvals is off (just a file-exists test), and only then execs the gate.
 # It names this app's own flag file and gate, so it works from any folder.
@@ -209,9 +209,9 @@ HOOK_JSON = {
         "name": "Kiro Phone gate",
         "trigger": "PreToolUse",
         # Kiro gives a hook 60 s by default, then kills it and lets the tool call go
-        # ahead. A command waits for the phone up to HOOK_TIMEOUT (110 s) and the
-        # gate's own request up to 120 s, so Kiro has to wait longer than both.
-        "timeout": 130,
+        # ahead. A command waits for the phone up to HOOK_TIMEOUT (180 s) and the
+        # gate's own request up to 190 s, so Kiro has to wait longer than both.
+        "timeout": 200,
         "action": {"type": "command", "command": HOOK_COMMAND},
     }],
 }

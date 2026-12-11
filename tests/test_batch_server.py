@@ -141,7 +141,7 @@ def part_countdown():
 
     def hook():
         out["r"] = req("POST", "/hook", {"command": cmd, "session_id": SID["a1"], "cwd": projA,
-                                         "description": "Run the full test suite"}, timeout=130)
+                                         "description": "Run the full test suite"}, timeout=200)
     t = threading.Thread(target=hook)
     t.start()
     p = None
@@ -153,7 +153,7 @@ def part_countdown():
         time.sleep(0.1)
     check("a waiting command shows", p is not None)
     if p:
-        check("it has the seconds left, about 110", isinstance(p.get("left"), int) and 100 <= p["left"] <= 110, p)
+        check("it has the seconds left, about 180", isinstance(p.get("left"), int) and 170 <= p["left"] <= 180, p)
         check("it names the chat and the workspace", p.get("chatTitle") == "chat a1" and p.get("projectName") == "projA", p)
         check("the whole command, not cut at 240", p.get("command") == cmd, len(p.get("command") or ""))
         check("Kiro's line about the command comes too", p.get("desc") == "Run the full test suite", p.get("desc"))

@@ -189,9 +189,10 @@ try:
     hook = mod.HOOK_JSON["hooks"][0]
     gate_src = open(os.path.join(APP, "gate.py")).read()
     check("hook timeout is on the hook entry (Kiro ignores it inside action)",
-          hook.get("timeout") == 130 and "timeout" not in hook["action"], hook)
-    check("hook waits longer than the phone (110 s) and the gate's request (120 s)",
-          hook["timeout"] > mod.HOOK_TIMEOUT and "timeout=120" in gate_src and hook["timeout"] > 120)
+          hook.get("timeout") == 200 and "timeout" not in hook["action"], hook)
+    check("hook waits longer than the phone (180 s) and the gate's request (190 s)",
+          hook["timeout"] > mod.HOOK_TIMEOUT and "timeout=190" in gate_src and hook["timeout"] > 190
+          and 190 > mod.HOOK_TIMEOUT)
 
     P = projects()
     check("server up, workspaces discovered", {"alpha", "beta", "delta", "main"} <= set(P), sorted(P))

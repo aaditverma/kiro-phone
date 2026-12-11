@@ -89,7 +89,7 @@ def main():
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with urllib.request.urlopen(req, timeout=190) as resp:
             action = (json.load(resp) or {}).get("action", "ask")
     except Exception:
         ask("Kiro Phone: couldn't reach the helper")
