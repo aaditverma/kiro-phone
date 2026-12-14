@@ -46,7 +46,7 @@ os.makedirs(sessions)
 env = os.environ.copy()
 env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KIRO_PHONE_CAFFEINATE="",
            KIRO_PHONE_SESSIONS=sessions, KIRO_PHONE_LAYOUT=layout, KIRO_PHONE_PORT=PORT,
-           KIRO_PHONE_MACKEY=mackey, KIRO_PHONE_ACCESSKEY=accesskey)
+           KIRO_PHONE_MACKEY=mackey, KIRO_PHONE_ACCESSKEY=accesskey, KIRO_PHONE_REQUEST_TIMEOUT="2")
 srv = subprocess.Popen([sys.executable, "server.py"], cwd=APP, env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -161,6 +161,101 @@ try:
     check("an expired key no longer unlocks", s == 403, (s, b))
     s, hd, b = req("POST", "/mac/status", {}, headers=mac)
     check("status shows the key inactive once expired", jbody(b).get("access_key", {}).get("active") is False, b)
+
+    # A request body is read into memory before anything checks who sent it, and the sign-in box
+    # answers before any token is checked. A huge body is turned away unread; a client that stops
+    # half way is let go (the test server's request timeout is 2 s).
+    import socket
+
+    def raw(request, wait=8):
+        """Send raw bytes. Returns (the answer's first line, seconds until it came)."""
+        t0 = time.time()
+        c = socket.create_connection(("127.0.0.1", int(PORT)), timeout=wait)
+        try:
+            c.sendall(request)
+            data = b""
+            while b"\r\n" not in data:
+                chunk = c.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            return data.split(b"\r\n")[0].decode("latin-1"), time.time() - t0
+        except socket.timeout:
+            return "(no answer)", time.time() - t0
+        finally:
+            c.close()
+
+    st, took = raw(b"POST /api/signin HTTP/1.0\r\nContent-Length: 50000000\r\n\r\n")
+    check("a 50 MB sign-in body is refused at once, unread", st.startswith("HTTP/1.0 413") and took < 3, (st, took))
+    st, took = raw(b"POST /api/signin HTTP/1.0\r\nContent-Length: 5000\r\n\r\n")
+    check("even 5 KB is too much for the sign-in box (a token is about 50 characters)", st.startswith("HTTP/1.0 413"), st)
+    st, took = raw(("POST /api/draft HTTP/1.0\r\nAuthorization: Bearer %s\r\nContent-Length: 2000000\r\n\r\n" % TOKEN).encode())
+    check("a signed-in request over 1 MB is refused at once as well", st.startswith("HTTP/1.0 413") and took < 3, (st, took))
+    st, took = raw(("POST /hook HTTP/1.0\r\nAuthorization: Bearer %s\r\nContent-Length: 2000000\r\n\r\n" % TOKEN).encode())
+    check("so is a gate request that large (the gate then asks on the laptop)", st.startswith("HTTP/1.0 413") and took < 3, (st, took))
+    s, hd, b = req("POST", "/api/signin", {"token": TOKEN})
+    check("sign-in with the right token still works", s == 200 and jbody(b).get("ok") is True
+          and set_cookie(hd, "kp_token") == TOKEN, (s, b))
+    s, hd, b = req("POST", "/api/signin", {"token": "x" * 3000})
+    check("a 3 KB sign-in body is still read, and the wrong token turned down", s == 403 and jbody(b).get("ok") is False, (s, b))
+    st, took = raw(b"POST /api/signin HTTP/1.0\r\nContent-Length: 100\r\n\r\n")
+    check("a client that promises a body and sends none gets its answer after the timeout, not a thread held for ever",
+          st.startswith("HTTP/1.0 403") and took < 6, (st, took))
+
+    # A page on another port of this host is the same site, so the SameSite=Strict cookie goes with its POST,
+    # and a text/plain or form POST needs no preflight. The cookie alone must not vouch for one.
+    def post_as(path, data, ctype, headers):
+        h = dict(headers)
+        if ctype is not None:
+            h["Content-Type"] = ctype
+        r = urllib.request.Request("http://127.0.0.1:%s%s" % (PORT, path), data=data, method="POST", headers=h)
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+    cookie_only = {"Cookie": "kp_token=" + TOKEN, "Origin": "http://127.0.0.1:9999"}
+    body = json.dumps({"project": "x", "on": False}).encode()
+    for ctype in ("text/plain", "text/plain; charset=UTF-8", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", None):
+        check("a cookie-only POST of type %r from another origin is turned away" % ctype, post_as("/api/approvals", body, ctype, cookie_only) == 415)
+    check("...the picture route too", post_as("/api/upload?chat=x", b"\x89PNG\r\n\x1a\n", "text/plain", cookie_only) == 415)
+    check("...and the gate's route", post_as("/hook", body, "text/plain", cookie_only) == 415)
+    check("the app's own page (JSON, the cookie) still works", post_as("/api/approvals", body, "application/json", cookie_only) == 200)
+    check("a picture from the app's own page (an image type, the cookie) still gets as far as the upload",
+          post_as("/api/upload?chat=x", b"\x89PNG\r\n\x1a\n", "image/png", cookie_only) == 400)   # 400: no such chat; not 415
+    check("a Bearer-token client with no type at all still works (the gate, the Mac scripts)",
+          post_as("/api/approvals", body, None, {"Authorization": "Bearer " + TOKEN}) == 200)
+    check("a ?token= link client still works", post_as("/api/approvals?token=" + TOKEN, body, "text/plain", {}) == 200)
+    check("the sign-in box is not affected (it answers before any token is checked)",
+          post_as("/api/signin", json.dumps({"token": "wrong"}).encode(), "text/plain", {}) == 403)
+
+    # Cookies set through the tunnel (https) are marked Secure, so a browser never sends them over a
+    # plain http:// address; at home (plain http) they are not, because a Secure cookie wouldn't stick.
+    def cookie_line(hd, name):
+        return next((c for c in (hd.get_all("Set-Cookie") or []) if c.startswith(name + "=")), "")
+
+    def secure(line):
+        return "Secure" in [p.strip() for p in line.split(";")]
+
+    s, hd, b = req("GET", "/?token=" + TOKEN, headers=fwd)
+    check("the sign-in cookie from a link opened through the tunnel is Secure", secure(cookie_line(hd, "kp_token")), cookie_line(hd, "kp_token"))
+    s, hd, b = req("GET", "/?token=" + TOKEN)
+    check("...and at home it is not, and is otherwise the same",
+          cookie_line(hd, "kp_token") == "kp_token=%s; Path=/; Max-Age=2592000; SameSite=Strict; HttpOnly" % TOKEN, cookie_line(hd, "kp_token"))
+    s, hd, b = req("POST", "/api/signin", {"token": TOKEN}, headers=fwd)
+    check("the sign-in box's cookie through the tunnel is Secure", s == 200 and secure(cookie_line(hd, "kp_token")), cookie_line(hd, "kp_token"))
+    s, hd, b = req("POST", "/api/signin", {"token": TOKEN})
+    check("...and not at home", s == 200 and not secure(cookie_line(hd, "kp_token")) and "HttpOnly" in cookie_line(hd, "kp_token"))
+    s, hd, b = req("POST", "/mac/key", {}, headers=mac)
+    KEY2 = jbody(b).get("key", "")
+    s, hd, b = req("POST", "/api/unlock", {"key": KEY2}, headers={**tok, **fwd})
+    check("the key's unlock cookie through the tunnel is Secure", s == 200 and secure(cookie_line(hd, "kp_unlock")), cookie_line(hd, "kp_unlock"))
+    s, hd, b = req("POST", "/api/unlock", {"key": KEY2}, headers=tok)
+    check("...and at home it is not", s == 200 and not secure(cookie_line(hd, "kp_unlock")) and "HttpOnly" in cookie_line(hd, "kp_unlock"),
+          cookie_line(hd, "kp_unlock"))
+    s, hd, b = req("POST", "/api/disconnect", {}, headers={**tok, **fwd})
+    check("logging out through the tunnel clears a Secure cookie with a Secure one",
+          "Max-Age=0" in cookie_line(hd, "kp_unlock") and secure(cookie_line(hd, "kp_unlock")), cookie_line(hd, "kp_unlock"))
 finally:
     srv.terminate()
     try:

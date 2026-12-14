@@ -14,6 +14,7 @@ in [TIMELINE.md](TIMELINE.md).
 | 6 | New chats from the phone | Later | 11 Dec |
 | 37 | The chips slide up into the header as you scroll | Later | 11 Dec |
 | 7 | Tailscale instead of a tunnel | On hold | 7 Dec |
+| 40 | A cleaner Needs you card, with a draining bar | On hold | 12 Dec |
 | 8 | Home screen: what needs you first | Built | 11 Dec |
 | 9 | Chats in your folders, with filters | Built | by 5 Dec |
 | 10 | Chat view with formatted messages | Built | by 5 Dec |
@@ -21,7 +22,7 @@ in [TIMELINE.md](TIMELINE.md).
 | 12 | "New reply" until you open it | Built | 11 Dec |
 | 13 | Allow or Reject a command | Built | by 5 Dec |
 | 14 | Approvals per workspace | Built | 7 Dec |
-| 15 | Mac stays awake while approvals are on | Built | 7 Dec |
+| 15 | Mac stays awake while Kiro Phone runs | Built | 12 Dec |
 | 16 | Unanswered commands wait; the memory tool isn't a command | Built | 7 Dec |
 | 17 | Move a chat to another folder | Built | 7 Dec |
 | 18 | Make a folder from the phone | Built | 10 Dec |
@@ -39,6 +40,8 @@ in [TIMELINE.md](TIMELINE.md).
 | 30 | On GitHub, checked before each commit | Built | 7 Dec |
 | 36 | Home header: two dots, the chips stay at the top | Built | 11 Dec |
 | 38 | Pictures and write-ups from a chat, opened on the phone | Built | 11 Dec |
+| 39 | An away timer: approvals wait for you until it ends | Built | 12 Dec |
+| 41 | Stop or restore a chat from the phone | Built | 13 Dec |
 | 31 | Renaming chats from the phone | Not doing | 7 Dec |
 | 32 | Allow / Reject on the alert itself | Not doing | 7 Dec |
 | 33 | ngrok for the tunnel on this Mac | Not doing | 7 Dec |
@@ -87,7 +90,7 @@ in [TIMELINE.md](TIMELINE.md).
   - b: hand everything back to the laptop: every workspace's approvals off in one tap, as
     Disconnect did before 7 Dec. This is also the logout choice parked on 7 Dec.
   - c: cut off access from other networks until you're back at the Mac. Home Wi-Fi keeps working.
-- Kiro has no Stop for a chat. If it adds one, the phone gets a Stop button.
+- Stopping one chat is built since 13 Dec (41). These options are for stopping everything at once.
 
 ### 5. A licence for the code (11 Dec)
 - The repo has none, and the Session Folders add-on says UNLICENSED. You said: "well look at
@@ -96,7 +99,8 @@ in [TIMELINE.md](TIMELINE.md).
 ## Later
 
 ### 6. New chats from the phone (11 Dec)
-- Messages only go to chats a Kiro window has open. Starting a new chat isn't looked into yet.
+- Messages only go to existing chats, in a workspace a Kiro window has open. Starting a new chat
+  isn't looked into yet.
 
 ### 37. The chips slide up into the header as you scroll (11 Dec)
 - Option A of the header proposal: as you scroll, the name fades and the four chips shrink and
@@ -109,16 +113,38 @@ in [TIMELINE.md](TIMELINE.md).
 - A private network between the phone and the Mac, with no public address. It needs an admin
   install on the Mac, so it's on hold; the free tunnel (25) covers away from home.
 
+### 40. A cleaner Needs you card, with a draining bar (12 Dec)
+- **You said:** "the needs you chat notification feels a little too big", then "can you put the
+  line drain vertically?", "the full ember coloring feels like it's too much", and asked for a
+  version with the bar along the bottom too.
+- **Where it got to:** a grey card as tall as a chat card, light ✓ and ✕ circles, and a thin amber
+  bar that drains as the time runs out. Every version is compared in
+  `backup/mocks/needs-card-compare.svg` (the earlier steps: `needs-card.svg`,
+  `needs-card-vertical.svg`, `needs-card-quiet.svg`). Asked to choose, my pick was 1: only the bar
+  and the countdown amber, with the bar on the left edge.
+- **On hold:** you started a full redesign in another chat ("once that's done we could merge
+  ideas"), so this waits and gets merged with it. The bar needs the server to send each
+  command's full wait, so building it restarts the server once.
+- **Done meanwhile (12 Dec):** the size. The card is as tall as a chat card, with the name cut
+  short to fit ("the session name overflows and goes into dots"), and ✓ and ✕ as big as the
+  card allows ("take the whole available space just not create more space"). See 8.
+
 ## Built
 
 **Seeing your chats**
 - **8. Home screen: what needs you first (11 Dec).** The workspace's name, "N commands need you"
   in amber, then each waiting command with a countdown and a tick and a cross that answer it at
-  once. Then what's working, then your folders. Being refined from your screenshots.
+  once. Then what's working, then your folders. Since 12 Dec a waiting command's card is the
+  same height as a chat card (your idea): the chat's name, cut with … when needed, and the time
+  left on the top line, the command under them, and ✓ and ✕ on the right as big as the card
+  allows ("take the whole available space just not create more space"). The draining bar and
+  the colour ideas wait for the full redesign (40).
 - **9. Chats in your folders (by 5 Dec; new look 11 Dec).** Grouped into your Session Folders,
   with filters All, Active, Needs you and Drafts. Each chat has one status line in its colour.
 - **10. Chat view (by 5 Dec; steps folded and a cleaner top bar 11 Dec).** Messages with bold,
   code and lists, and Read more on long ones. A turn's steps fold into one line you can open.
+  Code blocks wrap instead of scrolling sideways, and a copy button in their corner copies one
+  in a tap, on home Wi-Fi and through the tunnel (12 Dec: "i cant scroll to copy it properly").
   The bar at the top is version A of the 11 Dec proposal: a 17 px name, Android's ← arrow, a
   blue spinner or an amber dot before the status, "Finished just now" and then "Finished 4 min
   ago", and the chat fading out under the bar instead of a line. The two dots on the right are
@@ -135,7 +161,8 @@ in [TIMELINE.md](TIMELINE.md).
 - **36. Home header (11 Dec).** The workspace button is the same size as ☰, with two dots and no
   words: Approvals on the left, Prompting on the right. Green when on, a grey ring when off, a
   faint ring when the Mac hasn't enabled it. Tapping it opens the same switches, which have the
-  same dots beside them. The workspace's name sits right under the buttons, the chips are
+  same dots beside them; since 12 Dec they're smaller (40 x 24 px, were 52 x 32, with the same
+  tap area), their knob is one size on and off, and the rows are evenly spaced. The workspace's name sits right under the buttons, the chips are
   centred, and they stay at the top as you scroll. Once the big name scrolls away, it shows small
   next to ☰ with what needs you.
 
@@ -146,9 +173,19 @@ in [TIMELINE.md](TIMELINE.md).
 - **14. Approvals per workspace (7 Dec).** The main workspace is always enabled; others for 7 days
   at a time with `approvals enable <name>` on the Mac. Switch each one on or off from the button
   at the top (36).
-- **15. Mac stays awake while approvals are on (7 Dec).** Closing the lid still sleeps it.
+- **15. Mac stays awake while Kiro Phone runs (7 Dec; approvals on or off since 12 Dec).** The
+  screen still turns off, and closing the lid still sleeps it.
 - **16. Fixes (7 Dec).** An unanswered command no longer runs after 60 seconds, and Kiro's memory
   tool no longer shows up as a command.
+- **39. Away timer (12 Dec; "yes this is perfect build it").** For the metro: the Away row in the
+  two-dot sheet starts a timer for every workspace (30 min, 1 h, 1 h 30, 2 h or 3 h). While it
+  runs, a command waits for the phone until it ends instead of 3 minutes (3 minutes at least),
+  including one already waiting. Allow and Reject work as always. Since 12 Dec the row has a
+  switch like the other two: turning it on shows the lengths, and picking one starts it. While it
+  runs the row shows when it ends, with +30 min and +1 h, and turning the switch off stops it. A
+  clock sits by the two dots and "Away until 12:24" under the home screen's name. When it ends or you stop it, a command that has had its 3 minutes asks on the
+  laptop. It runs on the Mac, so it keeps going while the phone has no signal; a server restart
+  ends it.
 
 **Folders**
 - **17. Move a chat to another folder (7 Dec).** Press and hold a chat, pick a folder; Undo puts it
@@ -160,11 +197,19 @@ in [TIMELINE.md](TIMELINE.md).
 **Talking to chats**
 - **20. Send a message to a chat (10 Dec; 100 a day from 11 Dec).** A message box under an open
   chat, with a Prompting switch per workspace, enabled on the Mac with `prompting enable <name>`.
-  Only in chats a Kiro window has open, while the chat isn't working and its approvals are on.
+  Only in a workspace a Kiro window has open (since 13 Dec that window opens the chat first if it
+  isn't open), while the chat isn't working and its approvals are on.
+- **41. Stop or restore a chat (13 Dec).** A Stop button on a working chat's card, and in the chat,
+  where the round button turns into Stop while Kiro works. Press and hold one of your messages for
+  Copy and Restore: Restore takes the chat back to that message, as Restore does on the laptop, and
+  stops the turn first if Kiro is working. Both need Prompting on and the bridge from 13 Dec. A
+  chat restored on the laptop looks the same on the phone, and an alert says so.
 - **21. Drafts kept on the Mac (11 Dec).** What you type waits on the Mac until you send it, and a
   Drafts filter lists the chats that have one.
-- **22. Screenshots with a message (11 Dec).** Up to 3 PNG, JPG or WebP files, saved in the chat's
-  workspace and named in the message. Not yet tried with Native Alpha's file picker.
+- **22. Screenshots with a message (11 Dec; steadier 12 Dec).** Up to 3 PNG, JPG or WebP files,
+  saved in the chat's workspace and named in the message. Since 12 Dec the page keeps its own copy
+  of each picture from the moment it's attached, and an upload whose connection drops is tried once
+  more by itself. Not yet tried with Native Alpha's file picker.
 
 **Alerts**
 - **23. Phone alerts (7 Dec; checked on the phone 8 Dec).** Through ntfy, the moment a command
@@ -177,7 +222,7 @@ in [TIMELINE.md](TIMELINE.md).
   per address from the QR code (`approvals link`).
 - **25. Away from home, through a free tunnel (10 Dec).** A Cloudflare quick tunnel that starts at
   login. When its address changes, an alert brings the new one, and the sign-in page takes your
-  saved link.
+  saved link. When Cloudflare drops the tunnel, a new one starts by itself (12 Dec).
 - **26. Access key (7 Dec; hyphens as you type 10 Dec).** Off your home network the phone asks for
   a 48-hour key, made on the Mac with `approvals key`.
 - **27. Log out (7 Dec; in the side menu 11 Dec).** Away from home, it takes the phone back to the

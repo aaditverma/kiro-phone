@@ -129,6 +129,28 @@ try:
     os.rename(os.path.join(ext, f"local.kiro-session-folders-{version}"), os.path.join(ext, "local.kiro-session-folders-0.0.1"))
     rc, out = setup("--check")
     check("folders: an older version installed: --check offers the update", "0.0.1 installed; this copy has " + version in out, out)
+
+    # ---- a folder whose name has XML-special characters (& < >) ----
+    odd = os.path.join(tmp, "Kiro & <Phone> copy")
+    os.makedirs(os.path.join(odd, "remote"))
+    shutil.copy(os.path.join(APP, "setup"), os.path.join(odd, "setup"))
+    shutil.copy(os.path.join(APP, "server.py"), os.path.join(odd, "server.py"))   # setup reads TESTED_KIRO from it
+    shutil.copy(os.path.join(APP, "remote", "com.kiro.phone.server.plist"), os.path.join(odd, "remote", "com.kiro.phone.server.plist"))
+    agents2 = os.path.join(tmp, "LaunchAgents2")
+    env2 = dict(env, KIRO_PHONE_LAUNCHAGENTS=agents2, KIRO_PHONE_LOCAL=os.path.join(tmp, "local2.json"))
+    r = subprocess.run([sys.executable, os.path.join(odd, "setup")], env=env2, capture_output=True, text=True, timeout=60)
+    odd_real = os.path.realpath(odd)
+    plist2 = os.path.join(agents2, "com.kiro.phone.server.plist")
+    try:
+        p2 = plistlib.load(open(plist2, "rb"))
+    except Exception as e:
+        p2 = {"unreadable": type(e).__name__ + ": " + str(e)}
+    check("a folder named with & < > gets a login item launchd can read",
+          p2.get("ProgramArguments", [])[-1:] == [os.path.join(odd_real, "server.py")] and p2.get("WorkingDirectory") == odd_real
+          and p2.get("StandardOutPath") == os.path.join(odd_real, "server.log"), p2)
+    r2 = subprocess.run([sys.executable, os.path.join(odd, "setup")], env=env2, capture_output=True, text=True, timeout=60)
+    check("...and running ./setup again there says it is already set up, not 'somewhere else'",
+          r2.returncode == 0 and "already set up" in r2.stdout and "Left alone" not in r2.stdout, r2.stdout + r2.stderr)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

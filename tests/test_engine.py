@@ -36,10 +36,15 @@ def call(method, path, body=None, port=PORT, timeout=15):
         return json.load(r)
 
 
-def gate(payload, port=PORT):
+def gate(payload, port=PORT, proxy=False):
     e = os.environ.copy()
     e["KIRO_PHONE_PORT"] = port
     e["KIRO_PHONE_ROOT"] = APP
+    if proxy:   # a web proxy that nothing listens on, set the ways a Mac gets one
+        for k in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+            e[k] = "http://127.0.0.1:9"
+        for k in ("no_proxy", "NO_PROXY"):
+            e.pop(k, None)
     p = subprocess.Popen([sys.executable, "gate.py"], cwd=APP, env=e,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     p.stdin.write(json.dumps(payload))
@@ -70,7 +75,8 @@ flag = os.path.join(tmp, "approvals.on")
 open(perm, "w").write(ORIGINAL)
 
 env = os.environ.copy()
-env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_FLAG=flag, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KIRO_PHONE_CAFFEINATE="", KIRO_PHONE_PORT=PORT)
+env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_FLAG=flag, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KIRO_PHONE_CAFFEINATE="", KIRO_PHONE_PORT=PORT,
+           KIRO_PHONE_RECENT_OFF_SECS="2")   # the "just switched off" window, short so this test can wait it out
 srv = subprocess.Popen([sys.executable, "server.py"], cwd=APP, env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
@@ -110,6 +116,17 @@ try:
     rc = p.wait(timeout=10)
     check("deny -> gate exits 2 (blocks)", rc == 2, f"rc={rc}")
 
+    # a web proxy that doesn't exempt 127.0.0.1 must not cut the gate off from this Mac's own server
+    # (it used to: every command then fell back to a laptop prompt)
+    p = gate({"tool_input": {"command": "git status"}, "cwd": PROJECT}, proxy=True)
+    pid = wait_pending()
+    check("with a web proxy set, the command still reaches the phone", pid is not None)
+    if pid:
+        call("POST", "/api/decide", {"id": pid, "decision": "allow"})
+    out, _ = p.communicate(timeout=15)
+    check("...and Allow still reaches the gate: exit 0, no laptop prompt", p.returncode == 0 and "permissionDecision" not in out,
+          f"rc={p.returncode} out={out[:100]}")
+
     # non-shell tool -> passthrough, nothing queued
     p = gate({"tool_input": {"path": "/x/y.ts"}})
     rc = p.wait(timeout=10)
@@ -127,12 +144,59 @@ try:
     check("unreachable -> gate exits 0", p.returncode == 0, f"rc={p.returncode}")
     check("unreachable -> emits permissionDecision ask", '"permissionDecision": "ask"' in out, out[:120])
 
-    # turn approvals OFF -> original restored, backup + flag gone, laptop normal
+    # The hook command exactly as the server would install it (a sh wrapper that runs the gate only
+    # while the flag file exists), run the way Kiro runs it.
+    code = "import os,sys; sys.path.insert(0, %r); os.chdir(%r); import server; print(server.HOOK_COMMAND)" % (APP, APP)
+    hook_cmd = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True).stdout.strip()
+    payload = json.dumps({"tool_name": "execute_bash", "tool_input": {"command": "echo hi"}, "cwd": PROJECT, "session_id": ""})
+
+    def real_hook():
+        r = subprocess.run(hook_cmd, shell=True, input=payload, capture_output=True, text=True, env=env, cwd=APP, timeout=30)
+        return r.returncode, r.stdout
+
+    # turn approvals OFF -> original restored, backup gone, laptop normal
     call("POST", "/api/approvals", {"project": MAIN, "on": False})
     check("approvals off reported", call("GET", "/api/state")["approvals"] is False)
     check("perm restored to original", open(perm).read() == ORIGINAL, repr(open(perm).read()))
     check("backup removed", not os.path.exists(perm + ".kpbak"))
-    check("flag removed", not os.path.exists(flag))
+    # Kiro reloads a rules file when its file watcher fires, so for a moment after Off it may still
+    # hold allow-everything. The flag file therefore stays for the same grace window the gate's
+    # "just switched off -> the laptop asks" rule uses, naming nothing; without it the hook never
+    # runs the gate and a command in that window runs with no question.
+    check("the flag file stays through the grace window, naming nothing",
+          os.path.exists(flag) and json.load(open(flag)).get("on") == [], str(os.path.exists(flag)))
+    rc, out = real_hook()
+    check("the real hook command, right after Off, runs the gate and the laptop asks",
+          rc == 0 and '"permissionDecision": "ask"' in out, "exit %s, output %r" % (rc, out[:120]))
+    time.sleep(3)   # the grace window is 2 s here (and the flag goes half a second after it)
+    check("flag removed once the grace window is over", not os.path.exists(flag))
+    rc, out = real_hook()
+    check("...and after it the hook does nothing at all", rc == 0 and out.strip() == "", "exit %s, output %r" % (rc, out[:120]))
+
+    # Switching on and off: never a moment with allow-everything in the rules and no flag file, which
+    # is a moment when the hook would be a no-op while the rules allow everything.
+    import threading
+    stop_poll, gaps = [False], []
+
+    def poll():
+        while not stop_poll[0]:
+            try:
+                allow = open(perm).read() == ALLOW_ALL
+            except OSError:
+                continue
+            if allow and not os.path.exists(flag):
+                gaps.append(1)
+    th = threading.Thread(target=poll)
+    th.start()
+    for _ in range(20):
+        call("POST", "/api/approvals", {"project": MAIN, "on": True})
+        call("POST", "/api/approvals", {"project": MAIN, "on": False})
+    stop_poll[0] = True
+    th.join()
+    check("never allow-everything in the rules with no flag file, over 20 switch-ons and switch-offs", not gaps,
+          "%d moments" % len(gaps))
+    time.sleep(3)
+    check("and the flag is gone again once the last grace window has passed", not os.path.exists(flag))
 finally:
     srv.terminate()
     try:

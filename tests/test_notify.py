@@ -199,7 +199,7 @@ try:
     check("approval alert sent", a is not None, GOT)
     if a:
         check("it names the workspace and the chat", a[1].get("title") == "main-project · Batch build", a[1])
-        check("it is the loudest priority", a[1].get("priority") == 5, a[1])
+        check("it is one step above normal (one long buzz, slides down)", a[1].get("priority") == 4, a[1])
         check("its link opens that chat", a[1].get("click", "").endswith("/?open=" + SID), a[1])
         check("its link opens Chrome, on this network (no tunnel here)",
               a[1].get("click", "").startswith("googlechrome://navigate?url=http://"), a[1])
@@ -211,7 +211,7 @@ try:
     # turns ending: finished, asking, error; nothing when you stopped it yourself
     turn(MSG, "Built it.")
     a = wait_for("Finished. Its reply is waiting.")
-    check("finished alert", a is not None and a[1].get("priority") == 4
+    check("finished alert", a is not None and a[1].get("priority") == 3
           and a[1].get("title") == "main-project · Batch build", GOT[-3:])
     turn(MSG, "Shall I push it?")
     check("asking alert", wait_for("Is asking you something.") is not None, GOT[-3:])

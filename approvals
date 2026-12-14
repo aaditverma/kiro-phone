@@ -55,7 +55,8 @@ def call(path, body=None, timeout=15):
         f"http://127.0.0.1:{PORT}{path}", data=json.dumps(body or {}).encode("utf-8"), method="POST",
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        # direct, never through a web proxy: this is this Mac's own server
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         try:

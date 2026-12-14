@@ -11,6 +11,16 @@ const path = require("path");
 const vm = require("vm");
 
 class El {
+  // the browser's classList, on top of className (the page's restore and stop code use it)
+  get classList() {
+    const self = this, list = () => String(self.className || "").split(/\s+/).filter(Boolean);
+    return {
+      add(...cs) { const s = list(); cs.forEach((c) => { if (!s.includes(c)) s.push(c); }); self.className = s.join(" "); },
+      remove(...cs) { self.className = list().filter((x) => !cs.includes(x)).join(" "); },
+      contains(c) { return list().includes(c); },
+      toggle(c, on) { const has = list().includes(c); const want = on === undefined ? !has : !!on; if (want !== has) { if (want) this.add(c); else this.remove(c); } return want; },
+    };
+  }
   constructor(id, tag) {
     this.id = id || ""; this.tagName = tag || "div";
     this.className = ""; this._text = ""; this.hidden = false; this.disabled = false; this.value = "";

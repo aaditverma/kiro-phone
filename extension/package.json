@@ -3,13 +3,20 @@
   "displayName": "Kiro Phone bridge",
   "description": "Hands prompts sent from the Kiro Phone app to the Kiro chat they're for. Talks only to the Kiro Phone server on this Mac.",
   "publisher": "local",
-  "version": "0.1.1",
-  "engines": { "vscode": "^1.100.0" },
+  "version": "0.1.6",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
   "main": "./extension.js",
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "contributes": {
     "commands": [
-      { "command": "kiroPhoneBridge.status", "title": "Kiro Phone bridge: Status" }
+      {
+        "command": "kiroPhoneBridge.status",
+        "title": "Kiro Phone bridge: Status"
+      }
     ]
   }
 }

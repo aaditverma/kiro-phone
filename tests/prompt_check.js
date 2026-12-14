@@ -10,6 +10,16 @@ const path = require("path");
 const vm = require("vm");
 
 class El {
+  // the browser's classList, on top of className (the page's restore and stop code use it)
+  get classList() {
+    const self = this, list = () => String(self.className || "").split(/\s+/).filter(Boolean);
+    return {
+      add(...cs) { const s = list(); cs.forEach((c) => { if (!s.includes(c)) s.push(c); }); self.className = s.join(" "); },
+      remove(...cs) { self.className = list().filter((x) => !cs.includes(x)).join(" "); },
+      contains(c) { return list().includes(c); },
+      toggle(c, on) { const has = list().includes(c); const want = on === undefined ? !has : !!on; if (want !== has) { if (want) this.add(c); else this.remove(c); } return want; },
+    };
+  }
   constructor(id, tag) {
     this.id = id || ""; this.tagName = tag || "div";
     this.className = ""; this._text = ""; this.hidden = false; this.disabled = false; this.value = "";
@@ -67,7 +77,7 @@ function fetch(url, opts) {
       if (!body.on) server.promptOn.delete(body.project);
       return reply({ project: body.project, on: server.promptOn.has(body.project) });
     }
-    if (url === "/api/prompt") return reply(promptReply.body, promptReply.status);
+    if (url === "/api/prompt") return promptReply.reject ? Promise.reject(new TypeError("Failed to fetch")) : reply(promptReply.body, promptReply.status);
     if (url === "/api/draft") { if ((body.text || "").trim()) savedDrafts[body.chatId] = body.text; else delete savedDrafts[body.chatId]; return reply({ ok: true }); }
     return reply({});
   }
@@ -76,7 +86,7 @@ function fetch(url, opts) {
   if (url.indexOf("/api/chat?") === 0) {
     const id = decodeURIComponent(url.split("id=")[1]);
     return reply({ id, title: "chat " + id, state: "idle", ago: "1m ago", timeline, project: "mn", projectName: "main", send: sendState,
-                   draft: savedDrafts[id] || "" });
+                   draft: savedDrafts[id] || "", canStop: false, canRestore: true });
   }
   if (url === "/api/state") return reply(stateNow());
   return Promise.reject(new Error("unexpected " + url));
@@ -167,6 +177,10 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   check("refused: the reason shows in a toast", byId.toast.hidden === false && byId["toast-msg"].textContent.indexOf("started working") >= 0,
         byId["toast-msg"].textContent);
   check("refused: the draft stays", byId["compose-text"].value === "one more thing", byId["compose-text"].value);
+  promptReply = { reject: true };
+  byId["compose-send"].onclick(); await flush();
+  check("the Mac unreachable: plain words, not \"Failed to fetch\"", byId["toast-msg"].textContent === "Couldn't reach the Mac. Try again.", byId["toast-msg"].textContent);
+  check("...and the draft stays", byId["compose-text"].value === "one more thing", byId["compose-text"].value);
   promptReply = { status: 200, body: { ok: true, left: 5 } };
 
   // 8. drafts are kept on the Mac, per chat
@@ -202,6 +216,21 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   sendState = { show: "note", note: "Open this chat on your Mac to send to it.", sub: "Only chats open in a Kiro window can take a message." };
   ctx.pollDetail(); await flush();
   check("note without a command hides the command line", byId["compose-note-cmd"].hidden === true);
+
+  // 9b. holding your message: Copy always, Restore where the Mac allows it
+  ctx.pollDetail(); await flush();
+  ctx.enterSelect({ id: "3", who: "you", text: "from the phone" });
+  check("holding a message opens the bar", byId["msg-actions"].hidden === false);
+  check("...with Restore where the Mac allows it", byId["msa-restore"].hidden === false);
+  ctx.openRestore();
+  check("...and Restore opens its sheet", (byId["restore-sheet"].className || "").indexOf("open") >= 0, byId["restore-sheet"].className);
+  ctx.exitSelect();
+  ctx.lastControl = { canStop: false, canRestore: false };
+  ctx.enterSelect({ id: "3", who: "you", text: "from the phone" });
+  check("where the Mac doesn't allow it: the bar offers Copy only", byId["msg-actions"].hidden === false && byId["msa-restore"].hidden === true);
+  ctx.openRestore();
+  check("...and the restore sheet can't be opened", (byId["restore-sheet"].className || "").indexOf("open") < 0, byId["restore-sheet"].className);
+  ctx.exitSelect();
 
   // 10. "from your phone"
   const metas = byId.timeline.children.map((m) => (m.children[0] ? m.children[0].children[0].textContent : ""));

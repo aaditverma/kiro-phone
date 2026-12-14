@@ -25,6 +25,7 @@
 /cloudflared
 /ngrok
 /backup/
+/scratch/
 
 # Python and macOS clutter
 __pycache__/

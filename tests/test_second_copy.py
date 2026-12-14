@@ -84,7 +84,8 @@ try:
     check("...and left the rules backup", os.path.exists(perm + ".kpbak"))
     check("the first server still has approvals on", call("GET", "/api/state")["approvals"] is True)
     call("POST", "/api/approvals", {"project": main_key, "on": False})
-    check("switching off still puts the rules back", open(perm).read() == ORIGINAL and not os.path.exists(flag))
+    check("switching off still puts the rules back, and the flag names nothing any more",
+          open(perm).read() == ORIGINAL and (not os.path.exists(flag) or json.load(open(flag)).get("on") == []))
 finally:
     first.terminate()
     try:

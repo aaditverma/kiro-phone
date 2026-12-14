@@ -27,14 +27,24 @@
   <!-- this workspace's Approvals (left dot) and Prompting (right dot), the same size as the menu
        button: green on, grey ring off, faint ring not enabled on the Mac. Tap for its switches -->
   <button id="hbtn" class="hbtn view" aria-haspopup="dialog" aria-controls="ctl-sheet" aria-label="Approvals and Prompting">
-    <span id="hdot-appr" class="hdot na"></span><span id="hdot-pr" class="hdot na"></span>
+    <span id="hdot-away" class="haway" aria-hidden="true" hidden></span><span id="hdot-appr" class="hdot na"></span><span id="hdot-pr" class="hdot na"></span>
   </button>
 </header>
+
+<!-- shown over the header while one of your messages is held, to Copy it or Restore to it -->
+<div id="msg-actions" class="msg-actions" hidden>
+  <button id="msa-close" class="icon-btn" aria-label="Done"><span class="msa-x" aria-hidden="true"></span></button>
+  <span id="msa-count" class="msa-count">1</span>
+  <span class="msa-spacer"></span>
+  <button id="msa-copy" class="msa-btn"><span class="msa-copy-i" aria-hidden="true"></span>Copy</button>
+  <button id="msa-restore" class="msa-btn"><span class="msa-restore-i" aria-hidden="true"></span>Restore</button>
+</div>
 
 <!-- home only: the workspace, and what needs you -->
 <section id="hero" class="hero">
   <div id="hero-name" class="hero-name">Chats</div>
   <div id="hero-needs" class="hero-needs" hidden></div>
+  <div id="hero-away" class="hero-away" hidden></div>
   <div id="hero-sum" class="hero-sum"></div>
 </section>
 
@@ -75,6 +85,12 @@
     <div class="ctl-desc">You can read its chats here. To approve or prompt, run this on the Mac first:</div>
     <div id="ctl-cmd" class="ctl-cmd mono"></div>
   </div>
+  <!-- the away timer, for every workspace: commands wait for the phone until it ends, not 3 minutes -->
+  <div id="away-row" class="ctl-row" hidden>
+    <div class="ctl-text"><span class="haway" aria-hidden="true"></span><div id="away-label" class="ctl-label">Away</div><div id="away-note" class="ctl-note">every workspace</div></div>
+    <button id="away-switch" class="switch" role="switch" aria-checked="false" aria-labelledby="away-label"><span class="knob"></span></button>
+  </div>
+  <div id="away-chips" class="away-chips" role="group" aria-label="Away for" hidden></div>
 </section>
 
 <!-- the open chat's pictures and write-ups (the picture button in its top bar) -->
@@ -122,6 +138,18 @@
   <div id="move-sub" class="move-sub"></div>
   <div id="move-list"></div>
 </section>
+<!-- confirm going back to a message (Restore); it stops the turn first if Kiro is working -->
+<div id="restore-scrim" class="scrim"></div>
+<section id="restore-sheet" class="sheet" aria-label="Restore to this message">
+  <div class="grabber"></div>
+  <div id="restore-title" class="sheet-title">Restore to this message?</div>
+  <div class="sheet-desc">The chat goes back to before this message.</div>
+  <div class="sheet-actions">
+    <button id="restore-cancel" class="btn-back">Cancel</button>
+    <button id="restore-go" class="btn-danger">Restore</button>
+  </div>
+</section>
+
 <div id="toast" class="toast" role="status" aria-live="polite" hidden>
   <span id="toast-msg" class="toast-msg"></span>
   <button id="toast-undo" class="toast-undo">Undo</button>

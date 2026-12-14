@@ -10,6 +10,7 @@ class Node {
   set textContent(v) { this._text = String(v); this.children = []; }
   get textContent() { return this._text; }
   appendChild(c) { this.children.push(c); return c; }
+  setAttribute(k, v) { (this.attrs = this.attrs || {})[k] = String(v); }   // a code block's copy button has a label
 }
 class TextNode { constructor(t) { this.tag = "#text"; this._text = String(t); } get textContent() { return this._text; } }
 global.document = { createElement: (t) => new Node(t), createTextNode: (t) => new TextNode(t) };

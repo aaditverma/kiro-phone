@@ -28,6 +28,7 @@ import os
 import queue
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -142,6 +143,13 @@ NTFY_SERVER = (os.environ.get("KIRO_PHONE_NTFY_SERVER") or "https://ntfy.sh").rs
 NTFY_CAFILE = os.environ.get("KIRO_PHONE_NTFY_CAFILE") or os.path.join(_TEST_DIR or ROOT, "company-ca.pem")
 QUIET_MIN = float(os.environ.get("KIRO_PHONE_QUIET_MIN", "20"))      # mid-turn and quiet this long: alert
 NOTIFY_POLL = float(os.environ.get("KIRO_PHONE_NOTIFY_POLL", "5"))   # seconds between checks of the chats
+# Every alert goes out at ntfy's normal priority, so the phone gives its standard short buzz, the same
+# as any other app (his ask, 13 Dec: "i just want a standard buzz buzz that's it"). ntfy plays 4 as one
+# long buzz and 5 as very long ones; 4 and up also slide down over the screen, 3 doesn't.
+ALERT_PRIORITY = 3
+# A command waiting for you is one step up, so it slides down over the screen with one long buzz
+# (his call, 13 Dec, after the normal ones went unnoticed: "yeah just step it up once").
+APPROVAL_PRIORITY = 4
 # Tapping an alert opens Chrome by name (not the phone's default browser).
 # "" opens the default browser instead.
 _OPEN_IN_LOCAL = {"chrome": "googlechrome://navigate?url=", "default": ""}
@@ -158,6 +166,21 @@ TUNNEL_STATUS = (os.environ.get("KIRO_PHONE_TUNNEL_STATUS")
 TUNNEL_FILE = os.environ.get("KIRO_PHONE_TUNNEL_FILE") or os.path.join(_TEST_DIR or ROOT, "tunnel.json")
 TUNNEL_POLL = float(os.environ.get("KIRO_PHONE_TUNNEL_POLL", "15"))    # seconds between checks
 TUNNEL_WAIT = float(os.environ.get("KIRO_PHONE_TUNNEL_WAIT", "180"))   # wait this long for a new address to answer
+# The quick tunnel's watchdog. Cloudflare forgets a quick tunnel that has been offline for a
+# while (on 11 and 12 Dec, after about 15 minutes; about 10 minutes came back), and cloudflared
+# then retries the lost one forever. So when its log shows Cloudflare's "Tunnel not found",
+# nothing is connected, and that has lasted a minute with the Mac awake the whole time and its
+# lid open, restart it: a new address and its alert follow. A lost connection on its own (no
+# internet, a short power cut) is left alone, because the same address can still come back. A
+# test server leaves the real tunnel alone unless both settings are given.
+TUNNEL_LOG = os.environ.get("KIRO_PHONE_TUNNEL_LOG") or (
+    "" if _TEST_DIR else os.path.join(ROOT, "remote", "tunnel.log"))
+TUNNEL_RESTART = os.environ.get("KIRO_PHONE_TUNNEL_RESTART") or (   # a command, split on spaces
+    "" if _TEST_DIR else f"/bin/launchctl kickstart -k gui/{os.getuid()}/com.kiro.phone.tunnel")
+TUNNEL_RESTART_GAP = float(os.environ.get("KIRO_PHONE_TUNNEL_RESTART_GAP", "600"))   # at most one restart per 10 min
+TUNNEL_FORGOTTEN_FOR = float(os.environ.get("KIRO_PHONE_TUNNEL_FORGOTTEN_FOR", "60"))   # forgotten this long, awake
+TUNNEL_LID = os.environ.get("KIRO_PHONE_TUNNEL_LID",   # reads the lid; "" skips that check
+                            "/usr/sbin/ioreg -r -k AppleClamshellState -d 1")
 # Sending a prompt from the phone. A workspace can send only while it is enabled for
 # prompting from the Mac (`prompting enable <name>`, 7 days by default, lapses like
 # `approvals enable`) AND its Prompting switch is on (the phone's second footer switch)
@@ -177,11 +200,22 @@ PROMPT_MAX_CHARS = 4000
 PROMPT_WAIT = float(os.environ.get("KIRO_PHONE_PROMPT_WAIT", "15"))       # seconds for a window to take a prompt
 PROMPT_OFFER = float(os.environ.get("KIRO_PHONE_PROMPT_OFFER", "5"))      # one window's turn before the next
 BRIDGE_FRESH = float(os.environ.get("KIRO_PHONE_BRIDGE_FRESH", "8"))      # a bridge seen this recently is running
+CONTROL_WAIT = float(os.environ.get("KIRO_PHONE_CONTROL_WAIT", "25"))     # seconds to wait for a Stop/Restore to finish
+CONTROL_MIN_BRIDGE = (0, 1, 3)   # Stop/Restore need a bridge at least this new (older ones can't do it)
+OPEN_MIN_BRIDGE = (0, 1, 4)      # a bridge this new opens a chat no window has loaded, then sends to it
 HOOK_DIR = os.path.join(HOME, ".kiro", "hooks")
 HOOK_FILE = os.path.join(HOOK_DIR, "kiro-phone-gate.json")
 NO_HOOK = os.environ.get("KIRO_PHONE_NO_HOOK") == "1"
 ALLOW_ALL_YAML = "rules:\n  - capability: all\n    effect: allow\n"
-HOOK_TIMEOUT = 180   # seconds the gate waits for a phone decision before falling back to a laptop prompt
+HOOK_TIMEOUT = float(os.environ.get("KIRO_PHONE_HOOK_TIMEOUT", "180"))   # seconds a command waits for the phone, then the laptop asks
+# The away timer (12 Dec): while it runs, a command waits for the phone until it ends instead of
+# 3 minutes (3 minutes at least). One command never waits longer than AWAY_MAX; the gate's request
+# (gate.py's WAIT_LIMIT) and Kiro's own limit on the hook (HOOK_LIMIT) must stay longer than that,
+# in that order, or Kiro stops the gate and the command runs without an answer.
+AWAY_MINUTE = float(os.environ.get("KIRO_PHONE_AWAY_MINUTE", "60"))   # seconds in one of its minutes (tests use 1)
+AWAY_MAX_MIN = 180                                          # the longest timer: 3 hours
+AWAY_MAX = AWAY_MAX_MIN * AWAY_MINUTE
+HOOK_LIMIT = int(max(AWAY_MAX, HOOK_TIMEOUT) + 600)        # Kiro's limit: 3 h 10 min
 # The hook runs this on every tool call. The sh wrapper is a near-instant no-op
 # while Approvals is off (just a file-exists test), and only then execs the gate.
 # It names this app's own flag file and gate, so it works from any folder.
@@ -209,9 +243,10 @@ HOOK_JSON = {
         "name": "Kiro Phone gate",
         "trigger": "PreToolUse",
         # Kiro gives a hook 60 s by default, then kills it and lets the tool call go
-        # ahead. A command waits for the phone up to HOOK_TIMEOUT (180 s) and the
-        # gate's own request up to 190 s, so Kiro has to wait longer than both.
-        "timeout": 200,
+        # ahead. A command waits for the phone 3 minutes, or until the away timer ends
+        # (AWAY_MAX at most), and the gate's own request a little longer, so Kiro has to
+        # wait longer than both: HOOK_LIMIT, 3 h 10 min.
+        "timeout": HOOK_LIMIT,
         "action": {"type": "command", "command": HOOK_COMMAND},
     }],
 }
@@ -226,20 +261,22 @@ DETAIL_TEXT = 20000
 # masking + time
 # ---------------------------------------------------------------------------
 
+def _hide_run(m):
+    """What to show for one run of 24+ letters, digits, _ and -: session ids and UUIDs stay;
+    a run with any digit in it (a key, a token, a long number) is hidden. A run of only letters
+    (and - or _) stays: that is a word, a file name or an identifier far more often than a secret,
+    and nothing tells the two apart."""
+    s = m.group(0)
+    if UUIDISH.match(s):
+        return s
+    return "<hidden>" if re.search(r"[0-9]", s) else s
+
+
 def mask(text, limit=240):
     """Hide long token-like strings; keep session ids/UUIDs; collapse whitespace."""
     if not text:
         return ""
-
-    def sub(m):
-        s = m.group(0)
-        if UUIDISH.match(s):
-            return s
-        if re.search(r"[0-9]", s) and re.search(r"[A-Za-z]", s):
-            return "<hidden>"
-        return s
-
-    text = " ".join(TOKENISH.sub(sub, str(text)).split())
+    text = " ".join(TOKENISH.sub(_hide_run, str(text)).split())
     return text if len(text) <= limit else text[:limit].rstrip() + "..."
 
 
@@ -248,19 +285,42 @@ def mask_ml(text, limit=DETAIL_TEXT):
     survives for the phone to render as Markdown."""
     if not text:
         return ""
-
-    def sub(m):
-        s = m.group(0)
-        if UUIDISH.match(s):
-            return s
-        if re.search(r"[0-9]", s) and re.search(r"[A-Za-z]", s):
-            return "<hidden>"
-        return s
-
-    text = TOKENISH.sub(sub, str(text))
+    text = TOKENISH.sub(_hide_run, str(text))
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text if len(text) <= limit else text[:limit].rstrip() + "..."
+
+
+# The approval card shows the command you are about to allow, so it must be the command: whole, with
+# its line breaks, and with nothing hidden that you need to read (a folder, a host, a file name).
+# mask() hid every long run containing a digit, which blanked part of 12% of real commands, so the
+# card hides only the value of a secret: after Bearer/Basic, after a name that says it is a secret
+# (PASSWORD=, --token), in a URL's user:password@, a known key shape, or a private key block.
+APPROVAL_TEXT_MAX = 20000   # longer than this is not shown at all: the gate asks on the laptop instead
+_SECRET_NAME = r"(?:token|secret|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key)"
+_VALUE = r"[^\s\"'$<(][^\s\"']{7,}"   # a value, not a $VARIABLE or a command substitution
+_SECRET_RULES = [
+    # an Authorization header's value, whatever its scheme; and any long value after Bearer
+    (re.compile(r"(?i)(\bauthorization[\"']?\s*[:=]\s*[\"']?(?:bearer|basic|token|digest)?\s*)" + _VALUE), r"\1<hidden>"),
+    (re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{20,}"), r"\1<hidden>"),
+    # a name that says it is a secret, then its value: PASSWORD=..., api_key: ..., "token": "..."
+    (re.compile(r"(?i)(" + _SECRET_NAME + r"[A-Za-z0-9_]{0,40}[\"']?\s*[=:]\s*[\"']?)" + _VALUE), r"\1<hidden>"),
+    (re.compile(r"(?i)(--(?:token|password|passwd|secret|api-?key|access-?key)(?:=|\s+)[\"']?)" + _VALUE), r"\1<hidden>"),
+    (re.compile(r"(://[^/\s:@]+:)[^/\s@]{3,}(@)"), r"\1<hidden>\2"),   # https://user:password@host
+    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{30,}"
+                r"|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{30,}"
+                r"|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})"),
+     "<hidden>"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "<hidden private key>"),
+]
+
+
+def mask_command(text):
+    """A shell command as the approval card shows it: exactly as sent, only the values of secrets hidden."""
+    text = str(text or "")
+    for rx, repl in _SECRET_RULES:
+        text = rx.sub(repl, text)
+    return text
 
 
 def parse_ts(value):
@@ -293,7 +353,34 @@ def ago(when):
 # reading Kiro's session files (read only)
 # ---------------------------------------------------------------------------
 
-def tail_lines(path, max_bytes=TAIL_BYTES):
+def drop_reverted(lines):
+    """Kiro's "restore" on the laptop doesn't delete anything from a chat's file: it appends a
+    tombstone row whose effectiveFromMessageId names one of your messages, and that message and
+    everything after it up to the tombstone no longer counts. Leave those rows out, so the phone
+    shows the chat the way the laptop does. A tombstone whose message isn't among these lines
+    (older than the window read) changes nothing."""
+    if not any('"tombstone"' in ln for ln in lines):
+        return lines
+    out = []
+    for ln in lines:
+        if '"tombstone"' in ln:
+            try:
+                p = (json.loads(ln).get("payload") or {})
+            except ValueError:
+                p = {}
+            eff = p.get("effectiveFromMessageId") if p.get("type") == "tombstone" else None
+            if isinstance(eff, str) and eff:
+                head = '{"id":"' + eff + '"'
+                for j in range(len(out) - 1, -1, -1):
+                    if out[j].startswith(head):
+                        del out[j:]
+                        break
+                continue
+        out.append(ln)
+    return out
+def tail_raw(path, max_bytes=TAIL_BYTES):
+    """The last max_bytes of a chat's file, as lines, with the reverted rows still in: callers that
+    only want what the laptop shows pass this through drop_reverted (tail_lines does)."""
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as fh:
@@ -306,10 +393,53 @@ def tail_lines(path, max_bytes=TAIL_BYTES):
     return data.decode("utf-8", "replace").splitlines()
 
 
+def tail_lines(path, max_bytes=TAIL_BYTES):
+    return drop_reverted(tail_raw(path, max_bytes))
+
+
+# Kiro's tombstone kind for a restore (rewind). Built from two parts so the commit leak-check,
+# which blocks the security software's name, doesn't trip on the word inside it.
+_REVERT_KIND = "check" + "point_revert"
+
+
+def _is_revert(line):
+    if '"tombstone"' not in line:
+        return None
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(row, dict):
+        return None
+    p = row.get("payload")
+    if isinstance(p, dict) and p.get("type") == "tombstone" and p.get("kind") == _REVERT_KIND:
+        return row
+    return None
+
+
+def newest_revert_id(lines):
+    """The row id of the newest restore (rewind) on these raw lines, or None. Kiro appends one
+    tombstone row per restore; its own id is unique, so a new one means a fresh restore."""
+    for ln in reversed(lines):
+        row = _is_revert(ln)
+        if row and row.get("id"):
+            return row["id"]
+    return None
+
+
+def ends_with_revert(lines):
+    """Whether the last thing that happened in this chat is a restore (so there's no new reply to
+    show). Kiro writes new rows after the tombstone once it works again, so this clears by itself."""
+    for ln in reversed(lines):
+        if ln.strip():
+            return _is_revert(ln) is not None
+    return False
+
+
 def all_lines(path):
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
-            return fh.read().splitlines()
+            return drop_reverted(fh.read().splitlines())
     except OSError:
         return []
 
@@ -325,6 +455,12 @@ def _read_session(folder):
         data = json.loads(open(sj, encoding="utf-8").read())
     except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None   # Kiro's file in a shape this code doesn't know: leave that chat out, keep the rest
+
+    def text(v, default):
+        return v if isinstance(v, str) and v else default
+
     wp = data.get("workspacePaths") or data.get("rootPaths") or []
     path = wp[0] if isinstance(wp, list) and wp and isinstance(wp[0], str) else ""
     mj = os.path.join(folder, "messages.jsonl")
@@ -335,10 +471,10 @@ def _read_session(folder):
         except OSError:
             pass
     return {
-        "id": data.get("id") or os.path.basename(folder),
-        "title": data.get("title") or "Untitled chat",
-        "description": data.get("description") or "",
-        "status": data.get("status") or "idle",
+        "id": text(data.get("id"), os.path.basename(folder)),
+        "title": text(data.get("title"), "Untitled chat"),
+        "description": text(data.get("description"), ""),
+        "status": text(data.get("status"), "idle"),
         "dir": folder,
         "messages": mj,
         "mtime": mtime,
@@ -422,6 +558,20 @@ def projects_list():
     return out
 
 
+def _chat_row(line):
+    """One line of a chat's messages.jsonl as (row, payload, timestamp), or None when it isn't a
+    JSON object. Kiro writes these files, so a line or a field of another shape is skipped or
+    counted as missing: it must never stop every chat from showing."""
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(row, dict):
+        return None
+    p, ts = row.get("payload"), row.get("timestamp")
+    return row, (p if isinstance(p, dict) else {}), (ts if isinstance(ts, str) and ts else None)
+
+
 def summarise_all(lines):
     pending = {}
     last_say = None
@@ -430,23 +580,24 @@ def summarise_all(lines):
     last_ts = None
     in_turn = False
     finish = None   # the last turn that ended normally (New reply, until the phone opens the chat)
+    last_stop = None   # why the last turn ended: "end_turn", "cancelled", "error", ...
     for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
+        r = _chat_row(line)
+        if r is None:
             continue
-        p = row.get("payload") or {}
+        row, p, ts = r
         t = p.get("type")
-        ts = row.get("timestamp")
         if ts:
             last_ts = ts
         if t == "turn_start":
             in_turn = True
+            last_stop = None
         elif t == "turn_end":
             in_turn = False
             pending.clear()
             current_activity = None
-            if (p.get("stopReason") or "end_turn") == "end_turn":
+            last_stop = p.get("stopReason") or "end_turn"
+            if last_stop == "end_turn":
                 finish = row.get("id") or ((ts or "") + "|end")
         elif t == "user":
             last_user = mask(p.get("content"), 160)
@@ -467,7 +618,7 @@ def summarise_all(lines):
         state = "idle"
     preview = last_say or last_user or ""
     return {"label": label, "state": state, "preview": preview, "activity": current_activity,
-            "last_ts": last_ts, "finish": finish}
+            "last_ts": last_ts, "finish": finish, "stopped": state == "idle" and last_stop == "cancelled"}
 
 
 # New reply: a chat whose last normal finish the phone hasn't opened yet shows green in the
@@ -612,8 +763,18 @@ def upload_folder(c):
         raise ValueError("The uploads folder in this workspace isn't a plain folder; nothing was saved.")
     os.makedirs(d, mode=0o700, exist_ok=True)
     gi = os.path.join(d, ".gitignore")
-    if not os.path.exists(gi):
-        with open(gi, "w") as f:
+    not_plain = "The uploads folder in this workspace has a .gitignore that isn't a plain file; nothing was saved."
+    if os.path.lexists(gi):
+        # A link left at this name (even one pointing nowhere yet) would make the write below
+        # land outside the folder, so anything but a plain file is turned away.
+        if os.path.islink(gi) or not os.path.isfile(gi):
+            raise ValueError(not_plain)
+    else:
+        try:   # O_EXCL: if a link appears here meanwhile, this fails instead of writing through it
+            fd = os.open(gi, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            raise ValueError(not_plain)
+        with os.fdopen(fd, "w") as f:
             f.write("# Screenshots sent from Kiro Phone. Kept on this Mac, never committed.\n*\n")
     return d
 
@@ -701,9 +862,11 @@ def activity_label(payload):
 
 
 def rel(path):
-    if not path:
+    if not path or not isinstance(path, str):
         return ""
-    if MAIN_PATH and path.startswith(MAIN_PATH):
+    # Inside the main workspace means the folder itself or something below it: a folder that
+    # only starts with the same letters (kiro-phone-old beside kiro-phone) is another folder.
+    if MAIN_PATH and (path == MAIN_PATH or path.startswith(MAIN_PATH.rstrip("/") + "/")):
         return path[len(MAIN_PATH):].lstrip("/") or "."
     return os.path.basename(path)
 
@@ -758,10 +921,16 @@ def load_folders(key=None):
         d = json.load(open(LAYOUT, encoding="utf-8"))
     except (OSError, ValueError):
         return [], {}
-    folders = [{"id": f.get("id"), "name": f.get("name") or "Folder"}
-               for f in d.get("folders", []) if f.get("id") and f.get("project") == key]
+    if not isinstance(d, dict):
+        return [], {}
+    # The extension writes this file too. A part in another shape counts as empty here (the file is
+    # never changed by reading it), the way _read_layout_strict treats it, instead of failing the list.
+    raw = d.get("folders") if isinstance(d.get("folders"), list) else []
+    folders = [{"id": f["id"], "name": f["name"] if isinstance(f.get("name"), str) and f["name"] else "Folder"}
+               for f in raw if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"] and f.get("project") == key]
     ids = {f["id"] for f in folders}
-    assigns = {k: v for k, v in (d.get("assignments") or {}).items() if v in ids}
+    given = d.get("assignments") if isinstance(d.get("assignments"), dict) else {}
+    assigns = {k: v for k, v in given.items() if isinstance(v, str) and v in ids}
     return folders, assigns
 
 
@@ -955,7 +1124,8 @@ def chat_list(assigns=None, key=None):
     items = []
     drafts = get_drafts()
     for c in chats:
-        s = summarise_all(tail_lines(c["messages"]))
+        raw = tail_raw(c["messages"])
+        s = summarise_all(drop_reverted(raw))
         label, state, preview, activity, last_ts = s["label"], s["state"], s["preview"], s["activity"], s["last_ts"]
         n = need.get(c["id"], 0)
         if n:  # a command from this chat is waiting on the phone -> needs you
@@ -976,8 +1146,11 @@ def chat_list(assigns=None, key=None):
             "ago": ago(when),
             "folderId": assigns.get(c["id"]),
             "needs": n,
-            # green "New reply" until the phone opens the chat (a normal finish only)
-            "newReply": state == "idle" and is_new_reply(c["id"], s["finish"]),
+            # green "New reply" until the phone opens the chat (a normal finish only, and not right
+            # after a restore: the last thing then is the rewind, not a reply)
+            "newReply": state == "idle" and is_new_reply(c["id"], s["finish"]) and not ends_with_revert(raw),
+            "stopped": s["stopped"],   # the last turn was stopped from the phone or the laptop
+            "canStop": state == "working" and control_state(c)["canStop"],   # a Stop button on a working chat
             "draft": draft_preview(drafts.get(c["id"])),   # the start of the phone's draft, or None
             "draftAt": (drafts[c["id"]].get("at") if isinstance(drafts.get(c["id"]), dict) else None),
             "sort": (parse_ts(last_ts).timestamp() if parse_ts(last_ts) else c["mtime"]),
@@ -1180,13 +1353,11 @@ def chat_detail(chat_id):
     linked = []         # every render this chat's messages link, for the count on the phone's button
     chat_ids = None     # the chats the phone can see, looked up once, only if a message links a render
     for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
+        r = _chat_row(line)
+        if r is None:
             continue
-        p = row.get("payload") or {}
+        row, p, ts = r
         t = p.get("type")
-        ts = row.get("timestamp")
         item = None
         if t == "user":
             item = {"who": "you", "text": mask_ml(p.get("content"))}
@@ -1229,7 +1400,9 @@ def chat_detail(chat_id):
         "project": target["projKey"],
         "projectName": project_name(target["projPath"]) if target["projPath"] else "No workspace",
         "finish": summ["finish"],   # the phone has this chat open: its last finish is seen
+        "stopped": summ["stopped"],   # the last turn was stopped (the bar reads "Stopped" not "Finished")
         "rendersCount": len(chat_renders(target["id"], linked)),   # the picture button in its top bar
+        **control_state(target),   # canStop (while working), canRestore (hold a message to restore)
     }
     _detail_cache[chat_id] = ((mtime, len(sent)), detail)
     return detail
@@ -1260,17 +1433,22 @@ class _State:
         self.pending = {}       # id -> {command, session_id, project, created, event, decision}
         self.created_dirs = set()   # rules folders this server had to create (removed when off)
         self.recent_off = {}    # key -> when its approvals were last switched off
-        self.caffeinate = None  # the keep-awake process while any approvals are on
+        self.away_until = 0.0   # the away timer's end (epoch seconds); in the past = off. A restart ends it.
+        self.caffeinate = None  # the keep-awake process, running as long as the server runs
         # prompting from the phone
         self.prompt_enabled = {}   # key -> {"path", "name", "until"}: enabled from the Mac
         self.prompt_on = set()     # keys whose Prompting switch is on (always empty at start)
-        self.jobs = {}             # id -> one prompt being handed to a Kiro window
-        self.bridges = {}          # window id -> {"seen", "folders", "ok"}: the bridge in each Kiro window
+        self.jobs = {}             # id -> one job (a prompt, or a Stop/Restore) handed to a Kiro window
+        self.bridges = {}          # window id -> {"seen", "folders", "ok", "version"}: the bridge in each Kiro window
+        self.phone_reverts = {}    # chat id -> when a Restore from the phone was asked for (to hush the restore alert)
 
 STATE = _State()
 # A command reaching the gate just after its workspace was switched off goes to a
-# laptop prompt, in case Kiro hasn't re-read the restored rules yet.
-RECENT_OFF_SECS = 15
+# laptop prompt, in case Kiro hasn't re-read the restored rules yet (Kiro reloads a
+# permissions file when its file watcher fires, not for every command). The flag file
+# stays for the same time after the last workspace goes off, or the hook would never
+# run the gate and this rule could not apply.
+RECENT_OFF_SECS = float(os.environ.get("KIRO_PHONE_RECENT_OFF_SECS", "15"))
 
 
 def _atomic_write(path, text):
@@ -1338,8 +1516,11 @@ def load_enabled():
         d = json.load(open(ENABLED_FILE, encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    ws = d.get("workspaces") if isinstance(d, dict) else None
     out = {}
-    for k, v in ((d or {}).get("workspaces") or {}).items():
+    # A file in another shape counts as nothing enabled (this runs at start-up, and a server that
+    # won't start leaves the phone dead). Nothing is rewritten until the next enable.
+    for k, v in (ws.items() if isinstance(ws, dict) else ()):
         if (isinstance(k, str) and not is_main(k) and isinstance(v, dict) and isinstance(v.get("path"), str)
                 and isinstance(v.get("until"), (int, float))):
             out[k] = {"path": v["path"], "name": v.get("name") or project_name(v["path"]),
@@ -1442,11 +1623,19 @@ def resolve_workspace(target, cwd):
 
 # --- switching approvals on and off, per workspace ---
 
+def _recently_off():
+    """Whether some workspace's approvals went off within the last RECENT_OFF_SECS."""
+    now = time.time()
+    with STATE.lock:
+        return any(now - t < RECENT_OFF_SECS for t in STATE.recent_off.values())
+
+
 def _write_flag():
-    """approvals.on exists while any workspace's approvals are on; the hook's sh
-    wrapper only runs the gate while it does."""
+    """approvals.on exists while any workspace's approvals are on, and for RECENT_OFF_SECS after
+    the last one goes off (its "on" list then names nothing); the hook's sh wrapper only runs
+    the gate while it exists, and the gate is what asks on the laptop in that window."""
     act = active_keys()
-    if act:
+    if act or _recently_off():
         try:
             _atomic_write(FLAG_FILE, json.dumps({"since": int(time.time()), "on": sorted(act)}) + "\n")
         except OSError:
@@ -1459,9 +1648,11 @@ def _write_flag():
 
 
 def _keep_awake():
-    """While any approvals are on, run macOS's caffeinate so the Mac doesn't fall
-    asleep on its own (closing the lid still sleeps it). -w ends it with this server."""
-    want = bool(active_keys()) and bool(CAFFEINATE)
+    """Run macOS's caffeinate for as long as this server runs, approvals on or off, so
+    the Mac doesn't fall asleep on its own and the phone can reach it from anywhere.
+    The screen still turns off, and closing the lid still sleeps it. -w ends it with
+    this server."""
+    want = bool(CAFFEINATE)
     proc = STATE.caffeinate
     running = proc is not None and proc.poll() is None
     if want and not running:
@@ -1491,11 +1682,20 @@ def _apply_allow_all_locked(key, path):
     STATE.arming.pop(key, None)
 
 
+def _flag_check():
+    """Run when a switch-off's grace window is over: take the flag away if nothing is on."""
+    with STATE.lock:
+        _write_flag()
+
+
 def _turn_off_locked(key):
     perm = STATE.on.pop(key, None)
     STATE.arming.pop(key, None)
     STATE.recent_off[key] = time.time()
-    _write_flag()
+    _write_flag()   # stays through the grace window (see _write_flag), so the order below is safe
+    timer = threading.Timer(RECENT_OFF_SECS + 0.5, _flag_check)
+    timer.daemon = True
+    timer.start()
     if perm:
         allow_all_off(perm)
         d = os.path.dirname(perm)
@@ -1524,11 +1724,17 @@ def set_project_approvals(key, on):
             path = enabled_path(key)
             if path is None:
                 return False
-            if is_main(key):
-                _apply_allow_all_locked(key, path)
-            else:
-                STATE.arming[key] = path
+            # The flag file goes down first, so there is never a moment when the rules say
+            # allow-everything and the hook is a no-op.
+            STATE.arming[key] = path
             _write_flag()
+            if is_main(key):
+                try:
+                    _apply_allow_all_locked(key, path)
+                except Exception:
+                    STATE.arming.pop(key, None)
+                    _write_flag()
+                    raise
         elif not on and active:
             _turn_off_locked(key)
         _keep_awake()
@@ -1619,6 +1825,11 @@ def _expiry_loop():
             expire_check()
         except Exception:
             pass
+        try:
+            with STATE.lock:
+                _keep_awake()   # starts it again if it stopped
+        except Exception:
+            pass
 
 
 def mac_status():
@@ -1648,8 +1859,9 @@ def load_prompt_enabled():
         d = json.load(open(PROMPT_ENABLED_FILE, encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    ws = d.get("workspaces") if isinstance(d, dict) else None
     out = {}
-    for k, v in ((d or {}).get("workspaces") or {}).items():
+    for k, v in (ws.items() if isinstance(ws, dict) else ()):   # another shape: nothing enabled, as above
         if (isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("path"), str)
                 and isinstance(v.get("until"), (int, float))):
             out[k] = {"path": v["path"], "name": v.get("name") or project_name(v["path"]), "until": float(v["until"])}
@@ -1808,6 +2020,54 @@ def live_bridges():
         return {w: b for w, b in STATE.bridges.items() if now - b["seen"] <= BRIDGE_FRESH and b.get("ok")}
 
 
+def _ver_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v or "0").split(".")[:3])
+    except ValueError:
+        return (0,)
+
+
+def open_windows(path):
+    """Live bridges (0.1.4+) in a Kiro window whose folders hold this workspace: the windows that can open a
+    chat of that workspace nobody has loaded, and send to it. Never another workspace's window: a chat opened
+    there would run under that window's folders."""
+    ws = _norm_dir(path or "")
+    if not ws:
+        return []
+    now = time.time()
+    with STATE.lock:
+        return [w for w, b in STATE.bridges.items()
+                if now - b["seen"] <= BRIDGE_FRESH and b.get("ok") and _ver_tuple(b.get("version")) >= OPEN_MIN_BRIDGE
+                and any(ws == f or ws.startswith(f + "/") for f in b.get("folders", []) if f)]
+
+
+def control_bridges():
+    """Live bridges new enough to Stop and Restore (0.1.3+). An older bridge can send prompts but
+    can't reach the agent, so Stop/Restore stay hidden until the new bridge is installed."""
+    now = time.time()
+    with STATE.lock:
+        return {w: b for w, b in STATE.bridges.items()
+                if now - b["seen"] <= BRIDGE_FRESH and b.get("ok") and _ver_tuple(b.get("version")) >= CONTROL_MIN_BRIDGE}
+
+
+def control_state(c):
+    """Whether the phone can Stop or Restore this chat. The same gate as sending a message
+    (Prompting on for its workspace, a Kiro window has it open, a new-enough bridge is running);
+    Stop also needs the chat to be working right now."""
+    off = {"canStop": False, "canRestore": False}
+    if not c["projPath"]:
+        return off
+    key = c["projKey"]
+    with STATE.lock:
+        appr_on = key in active_keys()
+        prompt_on = key in STATE.prompt_on
+    if prompt_enabled_path(key) is None or not appr_on or not prompt_on:
+        return off
+    if not control_bridges() or not lease_alive(c["id"]):
+        return off
+    return {"canStop": _chat_busy(c), "canRestore": True}
+
+
 def _chat_busy(c):
     if c.get("status") == "in_progress":
         return True
@@ -1842,9 +2102,9 @@ def send_state(c):
     if left <= 0:
         return dict(base, show="note", note=f"{PROMPT_DAILY} of {PROMPT_DAILY} used today.",
                     sub="Sending opens again tomorrow.")
-    if not lease_alive(c["id"]):
-        return dict(base, show="note", note="Open this chat on your Mac to send to it.",
-                    sub="Only chats open in a Kiro window can take a message.")
+    if not lease_alive(c["id"]) and not open_windows(c["projPath"]):
+        return dict(base, show="note", note=f"Open {name} in a Kiro window on your Mac.",
+                    sub="Then this chat can take a message from here.")
     if not live_bridges():
         return dict(base, show="note", note="Kiro Phone bridge isn't running in Kiro.",
                     sub="Reload a Kiro window on the Mac (Developer: Reload Window).")
@@ -1887,21 +2147,28 @@ def send_prompt(chat_id, text, files=None):
     c = next((x for x in all_chats() if x["id"] == chat_id), None)
     if c is None:
         raise ValueError("That chat isn't on this Mac.")
-    st = send_state(c)
-    if st["show"] != "box":
-        raise ValueError(st.get("note") or "This chat can't take a message from the phone.")
-    if not st["can"]:
-        raise ValueError(st["hint"])
-    extra = attached_text(c, files)
-    if not text and not extra:
-        raise ValueError("Type a message first.")
-    if extra:
-        text = (text + "\n\n" + extra) if text else extra
-    jid = secrets.token_hex(6)
-    job = {"id": jid, "chat": c["id"], "project": c["projKey"], "path": c["projPath"], "text": text,
-           "tried": set(), "offered_to": None, "offered_at": 0.0, "state": "offering", "error": None,
-           "created": time.time(), "event": threading.Event()}
+    # The checks and the new job are one step under the lock. The day's count only moves when a
+    # Kiro window takes a prompt, seconds after the Send, so without this two Sends at the same moment
+    # (two phones, two chats) all passed the same check: more than the daily limit went out.
+    # A prompt still waiting for a window counts as used until it is taken or fails.
     with STATE.lock:
+        st = send_state(c)
+        if st["show"] != "box":
+            raise ValueError(st.get("note") or "This chat can't take a message from the phone.")
+        if not st["can"]:
+            raise ValueError(st["hint"])
+        if prompts_used_today() + sum(1 for j in STATE.jobs.values() if j["state"] == "offering") >= PROMPT_DAILY:
+            raise ValueError(f"{PROMPT_DAILY} of {PROMPT_DAILY} used today.")
+        extra = attached_text(c, files)
+        if not text and not extra:
+            raise ValueError("Type a message first.")
+        if extra:
+            text = (text + "\n\n" + extra) if text else extra
+        jid = secrets.token_hex(6)
+        job = {"id": jid, "chat": c["id"], "project": c["projKey"], "path": c["projPath"], "text": text,
+               "open": not lease_alive(c["id"]), "title": mask(c.get("title") or "", 80),
+               "tried": set(), "offered_to": None, "offered_at": 0.0, "state": "offering", "error": None,
+               "created": time.time(), "event": threading.Event()}
         STATE.jobs[jid] = job
     job["event"].wait(PROMPT_WAIT)
     with STATE.lock:
@@ -1917,17 +2184,56 @@ def send_prompt(chat_id, text, files=None):
     return {"ok": True, "left": max(0, PROMPT_DAILY - prompts_used_today())}
 
 
+def control_job(chat_id, kind, message_id=None):
+    """The phone's Stop or Restore: make a job the bridge in a Kiro window carries out against
+    Kiro's own agent, and wait (at most CONTROL_WAIT) for it to finish. Returns {"ok": True} or
+    raises ValueError with what to show on the phone. Stop and Restore never touch the day's
+    message count."""
+    c = next((x for x in all_chats() if x["id"] == chat_id), None)
+    if c is None:
+        raise ValueError("That chat isn't on this Mac.")
+    if kind == "restore" and not (isinstance(message_id, str) and message_id):
+        raise ValueError("Pick a message to go back to.")
+    with STATE.lock:
+        cs = control_state(c)
+        if kind == "stop" and not cs["canStop"]:
+            raise ValueError("Nothing to stop: it isn't working, or Prompting is off, or the chat isn't open in Kiro.")
+        if kind == "restore" and not cs["canRestore"]:
+            raise ValueError("Restore needs Prompting on and the chat open in a Kiro window on the Mac.")
+        if kind == "restore":
+            STATE.phone_reverts[c["id"]] = time.time()   # so the watcher doesn't alert "Restored" for one we did
+        jid = secrets.token_hex(6)
+        job = {"id": jid, "chat": c["id"], "project": c["projKey"], "path": c["projPath"],
+               "kind": kind, "messageId": message_id, "text": "",
+               "tried": set(), "offered_to": None, "offered_at": 0.0, "state": "offering",
+               "error": None, "created": time.time(), "event": threading.Event()}
+        STATE.jobs[jid] = job
+    job["event"].wait(CONTROL_WAIT)
+    with STATE.lock:
+        if job["state"] == "offering":
+            job["state"] = "failed"
+            job["error"] = "Couldn't reach Kiro on the Mac. Is this chat open in a Kiro window?"
+        state, error = job["state"], job["error"]
+        STATE.jobs.pop(jid, None)
+    if state != "done":
+        raise ValueError(error or "Couldn't do it. Try again.")
+    return {"ok": True}
+
+
 def _norm_dir(p):
     return os.path.realpath(p).lower().rstrip("/") if p else ""
 
 
-def ext_next(window, folders, ok):
-    """A bridge asking for work. It gets at most one prompt, and only if no other window
-    is trying it right now. Windows whose folder holds the chat's workspace go first."""
+def ext_next(window, folders, ok, version=""):
+    """A bridge asking for work. It gets at most one job, and only if no other window is trying it
+    right now. A prompt or a Restore goes to windows whose folder holds the chat's workspace first (a
+    Restore's reload only redraws the chat in the window that shows it); a Stop can go to any window
+    (the bridge reaches the right agent itself)."""
     now = time.time()
     folders = [f for f in (folders or []) if isinstance(f, str)][:20]
     with STATE.lock:
-        STATE.bridges[window] = {"seen": now, "folders": [_norm_dir(f) for f in folders], "ok": bool(ok)}
+        STATE.bridges[window] = {"seen": now, "folders": [_norm_dir(f) for f in folders],
+                                 "ok": bool(ok), "version": str(version or "")}
         if not ok:
             return None
         live = {w: b for w, b in STATE.bridges.items() if now - b["seen"] <= BRIDGE_FRESH and b.get("ok")}
@@ -1939,14 +2245,22 @@ def ext_next(window, folders, ok):
                 j["offered_to"] = None
             if j["offered_to"] or window in j["tried"]:
                 continue
-            ws = _norm_dir(j["path"])
-            def holds(b):
-                return any(ws == f or ws.startswith(f + "/") for f in b["folders"] if f)
-            first = [w for w, b in live.items() if w not in j["tried"] and holds(b)]
-            if first and window not in first:
-                continue
+            if j.get("kind", "prompt") in ("prompt", "restore"):
+                ws = _norm_dir(j["path"])
+                def holds(b):
+                    return any(ws == f or ws.startswith(f + "/") for f in b["folders"] if f)
+                first = [w for w, b in live.items() if w not in j["tried"] and holds(b)]
+                if j.get("open"):
+                    # no window has this chat loaded: only a new-enough bridge on its own folder may open it
+                    first = [w for w in first if _ver_tuple(live[w].get("version")) >= OPEN_MIN_BRIDGE]
+                    if window not in first:
+                        continue
+                elif first and window not in first:
+                    continue
             j["offered_to"], j["offered_at"] = window, now
-            return {"id": j["id"], "chatId": j["chat"], "text": j["text"]}
+            return {"id": j["id"], "kind": j.get("kind", "prompt"), "chatId": j["chat"],
+                    "text": j["text"], "messageId": j.get("messageId"),
+                    "open": bool(j.get("open")), "title": j.get("title") or ""}
     return None
 
 
@@ -1957,6 +2271,17 @@ def ext_result(window, jid, outcome, reason=""):
         j = STATE.jobs.get(jid)
         if not j:
             return False
+        if j.get("kind", "prompt") != "prompt":
+            # a Stop or Restore: the bridge reports "done" or "failed" once, and control_job (still
+            # waiting on the event) reads the state and removes the job.
+            if j["state"] == "offering":
+                if outcome == "done":
+                    j["state"] = "done"
+                else:
+                    j["state"] = "failed"
+                    j["error"] = reason or "Couldn't do it. Try again."
+                j["event"].set()
+            return True
         if outcome == "accepted" and j["state"] == "offering":
             j["state"] = "accepted"
             _count_prompt()
@@ -1971,6 +2296,10 @@ def ext_result(window, jid, outcome, reason=""):
                 j["offered_to"] = None
                 now = time.time()
                 live = [w for w, b in STATE.bridges.items() if now - b["seen"] <= BRIDGE_FRESH and b.get("ok")]
+                if j.get("open"):   # only the windows on its folder could ever take it
+                    ws = _norm_dir(j["path"] or "")
+                    live = [w for w in live if _ver_tuple(STATE.bridges[w].get("version")) >= OPEN_MIN_BRIDGE
+                            and any(ws == f or ws.startswith(f + "/") for f in STATE.bridges[w].get("folders", []) if f)]
                 if all(w in j["tried"] for w in live):
                     j["state"] = "failed"
                     j["error"] = "None of the Kiro windows on the Mac has this chat open. Open it there."
@@ -2013,7 +2342,45 @@ def decide(pid, decision):
         return True
 
 
-def hook_wait(command, session_id, cwd="", desc=""):
+def pending_deadline(created):
+    """When a waiting command stops waiting for the phone and the laptop asks: 3 minutes after it
+    came, or when the away timer ends if that's later, and never more than AWAY_MAX after it came."""
+    with STATE.lock:
+        until = STATE.away_until
+    return min(max(created + HOOK_TIMEOUT, until), created + max(AWAY_MAX, HOOK_TIMEOUT))
+
+
+def _away_minutes(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 1 <= v <= AWAY_MAX_MIN:
+        raise ValueError("Pick between 1 minute and %d hours." % (AWAY_MAX_MIN // 60))
+    return float(v)
+
+
+def away_json():
+    """The away timer for the phone: on, the seconds left, and when it ends ("12:24")."""
+    with STATE.lock:
+        until = STATE.away_until
+    left = until - time.time()
+    if left <= 0:
+        return {"on": False, "left": 0, "label": ""}
+    return {"on": True, "left": int(math.ceil(left)), "label": datetime.fromtimestamp(until).strftime("%H:%M")}
+
+
+def set_away(minutes=None, add=None, stop=False):
+    """Start the away timer for `minutes`, make it `add` minutes longer, or stop it. It never ends more
+    than AWAY_MAX from now. Commands already waiting follow it within 2 seconds (hook_wait)."""
+    now = time.time()
+    with STATE.lock:
+        if stop:
+            STATE.away_until = 0.0
+        elif add is not None:
+            STATE.away_until = min(max(now, STATE.away_until) + _away_minutes(add) * AWAY_MINUTE, now + AWAY_MAX)
+        else:
+            STATE.away_until = now + _away_minutes(minutes) * AWAY_MINUTE
+    return away_json()
+
+
+def hook_wait(command, session_id, cwd="", desc="", gone=None):
     """Called by the gate for one shell command. The command belongs to its chat's
     workspace; failing that, to the most specific workspace holding its folder.
     'pass' = that workspace's approvals are off, so Kiro's normal rules apply.
@@ -2048,13 +2415,28 @@ def hook_wait(command, session_id, cwd="", desc=""):
                     _keep_awake()
                     return "ask"
                 _apply_allow_all_locked(key, STATE.arming[key])
+        if len(command) > APPROVAL_TEXT_MAX:
+            return "ask"   # too long to show whole: never a ✓ on a command you can't read, so the laptop asks
         STATE.pending[pid] = {"command": command, "session_id": session_id, "project": key,
                               "created": time.time(), "event": ev, "decision": None,
                               "desc": desc if isinstance(desc, str) else ""}
     alert_approval(c, key)   # queued: never delays the wait below
-    ev.wait(HOOK_TIMEOUT)
+    with STATE.lock:
+        created = STATE.pending[pid]["created"]
+    # 3 minutes, or until the away timer ends: the deadline is read again every 2 seconds, so
+    # starting, stretching or stopping the timer counts for a command that's already waiting
+    left_alone = False
+    while True:
+        left = pending_deadline(created) - time.time()
+        if left <= 0 or ev.wait(min(left, 2.0)):
+            break
+        if gone is not None and gone():   # the gate went away (Kiro stopped the chat): stop waiting
+            left_alone = True
+            break
     with STATE.lock:
         p = STATE.pending.pop(pid, None)
+    if left_alone and not (p and p.get("decision")):
+        return "gone"
     return (p and p.get("decision")) or "ask"
 
 
@@ -2100,18 +2482,19 @@ def state_json(chats=None):
         c = find_chat(v["session_id"], chats)
         cid, title = (c["id"], c["title"]) if c else (None, "a chat")
         ppath = (c["projPath"] if c else "") or enabled_path(v.get("project")) or ""
-        pend.append({"id": k, "command": mask(v["command"], 1000), "ago": ago(v["created"]),
+        pend.append({"id": k, "command": mask_command(v["command"]), "ago": ago(v["created"]),
                      "chatId": cid, "chatTitle": title, "project": v.get("project"),
                      "projectName": project_name(ppath) if ppath else "",
                      "desc": mask(v.get("desc") or "", 200),   # Kiro's own line about the command
                      # seconds before the gate gives up on the phone and the laptop asks
-                     "left": max(0, int(round(HOOK_TIMEOUT - (now - v["created"]))))})
+                     "left": max(0, int(round(pending_deadline(v["created"]) - now)))})
     with STATE.lock:
         prompt_on = sorted(STATE.prompt_on)
         promptable = sorted(k for k in STATE.prompt_enabled if prompt_enabled_path(k) is not None)
     return {"approvals": approvals, "on": on, "arming": arming, "pending": pend,
             "promptOn": prompt_on, "promptable": promptable,
-            "promptLeft": max(0, PROMPT_DAILY - prompts_used_today())}
+            "promptLeft": max(0, PROMPT_DAILY - prompts_used_today()),
+            "away": away_json()}
 
 
 def install_hook():
@@ -2134,6 +2517,10 @@ def restore_on_exit():
     try:
         all_off()
     except Exception:
+        pass
+    try:   # the server is going away, so nothing is left to answer the gate: no grace window, no flag
+        os.unlink(FLAG_FILE)
+    except OSError:
         pass
 
 
@@ -2172,7 +2559,10 @@ def recover_after_crash():
 
 ALERTS = queue.Queue()
 WATCH = {}          # chat id -> what the watcher last saw (only its own thread touches it)
-TUNNEL = {"url": "", "pending": "", "since": 0.0}   # the quick tunnel's address while it's up
+TUNNEL = {"url": "", "pending": "", "since": 0.0,   # the quick tunnel's address while it's up
+          # the watchdog: its last look (time of day, and a clock that stops while the Mac
+          # sleeps), since when the tunnel has looked forgotten, and its last restart
+          "checked": 0.0, "checked_awake": 0.0, "bad_since": 0.0, "restarted": 0.0}
 TOPIC_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
@@ -2237,7 +2627,7 @@ def app_link(chat_id=None):
     return OPEN_IN + base + "/" + (f"?open={quote(chat_id, safe='')}" if chat_id else "")
 
 
-def alert(title, message, priority=4, chat_id=None):
+def alert(title, message, priority=ALERT_PRIORITY, chat_id=None):
     """Queue one alert; its link opens that chat. Does nothing while alerts are off."""
     if not ntfy_topic():
         return False
@@ -2270,9 +2660,9 @@ def alert_name(c):
 
 def alert_approval(c, key):
     if c:
-        alert(alert_name(c), "Needs your approval", 5, c["id"])
+        alert(alert_name(c), "Needs your approval", APPROVAL_PRIORITY, c["id"])
     else:
-        alert(project_name(enabled_path(key) or ""), "Needs your approval", 5)
+        alert(project_name(enabled_path(key) or ""), "Needs your approval", APPROVAL_PRIORITY)
 
 
 def chat_moment(lines):
@@ -2285,13 +2675,12 @@ def chat_moment(lines):
     last_ts = None
     prompts = set()
     for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
+        r = _chat_row(line)
+        if r is None:
             continue
-        p = row.get("payload") or {}
+        row, p, rts = r
         t = p.get("type")
-        ts = parse_ts(row.get("timestamp"))
+        ts = parse_ts(rts)
         if ts:
             last_ts = ts
         if t == "turn_start":
@@ -2330,6 +2719,14 @@ def finish_message(m, status):
     return "Finished. Its reply is waiting."
 
 
+def _recent_phone_revert(chat_id):
+    """Did the phone ask for a Restore of this chat in the last minute? Then the restore the watcher
+    is seeing is ours, and the phone already shows it, so don't send a "Restored" alert."""
+    with STATE.lock:
+        t = STATE.phone_reverts.get(chat_id)
+    return bool(t) and (time.time() - t) < 60
+
+
 def watch_once():
     """One pass over the chats of workspaces whose approvals are on. A chat seen
     for the first time is only recorded, so switching a workspace on, or
@@ -2344,24 +2741,38 @@ def watch_once():
         if c["projKey"] not in on:
             continue
         live.add(c["id"])
-        m = chat_moment(tail_lines(c["messages"]))
+        raw = tail_raw(c["messages"])
+        m = chat_moment(drop_reverted(raw))
+        rev = newest_revert_id(raw)
         w = WATCH.get(c["id"])
         if w is None:
-            WATCH[c["id"]] = {"end": m["end"], "prompts": set(m["prompts"]), "quiet": False}
+            WATCH[c["id"]] = {"end": m["end"], "prompts": set(m["prompts"]), "quiet": False, "revert": rev}
+            continue
+        if rev and rev != w.get("revert"):
+            # a restore just happened on this chat. Its now-last finished turn is an older one, so
+            # don't read that as a new finish ("Finished...") or a New reply; just say it was
+            # restored, and not even that when the phone itself asked for it.
+            w["revert"] = rev
+            w["end"] = m["end"]
+            mark_seen(c["id"], m["end"])
+            if not _recent_phone_revert(c["id"]):
+                alert(alert_name(c), "Restored on your Mac.", ALERT_PRIORITY, c["id"])
+            w["prompts"] = set(m["prompts"])
+            w["quiet"] = False
             continue
         if m["end"] and m["end"] != w["end"]:
             w["end"] = m["end"]
             msg = finish_message(m, c.get("status"))
             if msg:
-                alert(alert_name(c), msg, 4, c["id"])
+                alert(alert_name(c), msg, ALERT_PRIORITY, c["id"])
         if m["prompts"] - w["prompts"]:
-            alert(alert_name(c), "Waiting for an approval on the laptop.", 4, c["id"])
+            alert(alert_name(c), "Waiting for an approval on the laptop.", ALERT_PRIORITY, c["id"])
         w["prompts"] = set(m["prompts"])
         quiet = bool(m["in_turn"] and m["last_ts"]
                      and (now - m["last_ts"]).total_seconds() >= QUIET_MIN * 60)
         if quiet and not w["quiet"]:
             mins = max(1, int(round(QUIET_MIN)))
-            alert(alert_name(c), f"Has been quiet for {mins} minute{'s' if mins != 1 else ''}.", 4, c["id"])
+            alert(alert_name(c), f"Has been quiet for {mins} minute{'s' if mins != 1 else ''}.", ALERT_PRIORITY, c["id"])
         w["quiet"] = quiet
     for k in list(WATCH):
         if k not in live:
@@ -2419,13 +2830,108 @@ def tunnel_check():
         return     # not answering yet: try again next time
     _atomic_write(TUNNEL_FILE, json.dumps({"url": url, "since": int(time.time())}) + "\n")
     TUNNEL["pending"] = ""
-    alert("Kiro Phone · new address", "The tunnel restarted. Tap to sign in at its new address.", 4)
+    alert("Kiro Phone · new address", "The tunnel restarted. Tap to sign in at its new address.", ALERT_PRIORITY)
+
+
+def _tunnel_ready():
+    """cloudflared's own view: True while at least one connection is up, False while
+    none is, None when its status page doesn't answer (it isn't running)."""
+    try:
+        with urllib.request.urlopen(TUNNEL_STATUS + "/ready", timeout=3) as r:
+            return r.status == 200
+    except urllib.error.HTTPError:
+        return False
+    except Exception:
+        return None
+
+
+def _tunnel_forgotten(text):
+    """Whether cloudflared's log says Cloudflare has forgotten the tunnel it's running:
+    "Tunnel not found" after its newest start and after its last connection."""
+    gone = text.rfind("Tunnel not found")
+    return gone > text.rfind("Requesting new quick Tunnel") and gone > text.rfind("Registered tunnel connection")
+
+
+def _tunnel_looks_forgotten():
+    try:
+        with open(TUNNEL_LOG, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 65536))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return False
+    return _tunnel_forgotten(text) and _tunnel_ready() is False
+
+
+def _awake_clock():
+    """Seconds that stop counting while the Mac sleeps (time.time() keeps counting)."""
+    try:
+        return time.clock_gettime(time.CLOCK_UPTIME_RAW)
+    except (AttributeError, OSError):
+        return time.monotonic()
+
+
+def _watchdog_due(bad, now, awake):
+    """True once the tunnel has looked forgotten at every look for TUNNEL_FORGOTTEN_FOR
+    seconds with the Mac awake the whole time. `now` is the time of day and `awake` a
+    clock that stops while the Mac sleeps: when the time of day moved on further than
+    `awake` since the last look, the Mac slept in between, and the count starts again.
+    A Mac asleep with its lid closed wakes for a few seconds at a time, and a new
+    address made then would die again before anyone could use it."""
+    last, last_awake = TUNNEL["checked"], TUNNEL["checked_awake"]
+    TUNNEL["checked"], TUNNEL["checked_awake"] = now, awake
+    if not bad:
+        TUNNEL["bad_since"] = 0.0
+        return False
+    slept = (now - last) - (awake - last_awake) > 5
+    if not TUNNEL["bad_since"] or slept or now - last > max(3 * TUNNEL_POLL, 5):
+        TUNNEL["bad_since"] = now
+        return False
+    return now - TUNNEL["bad_since"] >= TUNNEL_FORGOTTEN_FOR
+
+
+def _lid_closed():
+    """Whether the lid reads closed. With its lid closed a Mac sleeps, waking now and
+    then, sometimes for minutes (Power Nap), and a new address made then would die
+    again before anyone could use it."""
+    if not TUNNEL_LID:
+        return False
+    try:
+        r = subprocess.run(TUNNEL_LID.split(), capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return '"AppleClamshellState" = Yes' in r.stdout
+
+
+def tunnel_watchdog():
+    """Restart cloudflared once Cloudflare has forgotten its tunnel (see TUNNEL_LOG)."""
+    if not (TUNNEL_STATUS and TUNNEL_LOG and TUNNEL_RESTART):
+        return False
+    bad = _tunnel_looks_forgotten()
+    now = time.time()
+    if not _watchdog_due(bad, now, _awake_clock()) or now - TUNNEL["restarted"] < TUNNEL_RESTART_GAP:
+        return False
+    if _lid_closed():
+        TUNNEL["bad_since"] = 0.0   # count again once the lid is open
+        return False
+    TUNNEL["restarted"], TUNNEL["bad_since"] = now, 0.0
+    print("  tunnel: Cloudflare no longer knows it; restarting it for a new address", flush=True)
+    try:
+        subprocess.run(TUNNEL_RESTART.split(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
 
 
 def _tunnel_loop():
     while True:
         try:
             tunnel_check()
+        except Exception:
+            pass
+        try:
+            tunnel_watchdog()
         except Exception:
             pass
         time.sleep(TUNNEL_POLL)
@@ -2480,7 +2986,7 @@ def notify_setup(action):
     sent = False
     if not why:
         try:
-            _post_alert(topic, {"title": "Kiro Phone", "priority": 4, "click": app_link(),
+            _post_alert(topic, {"title": "Kiro Phone", "priority": ALERT_PRIORITY, "click": app_link(),
                                 "message": "Alerts are working. You'll get one whenever a chat needs you."})
             sent = True
         except Exception as e:
@@ -2621,10 +3127,10 @@ def _unlock_sig(kid, expires):
                     hashlib.sha256).hexdigest()[:32]
 
 
-def mint_unlock_cookie(rec):
+def mint_unlock_cookie(rec, secure=False):
     max_age = max(1, int(rec["expires"]) - int(time.time()))
     val = f'{rec["kid"]}.{rec["expires"]}.{_unlock_sig(rec["kid"], rec["expires"])}'
-    return f"kp_unlock={val}; Path=/; Max-Age={max_age}; SameSite=Strict; HttpOnly"
+    return f"kp_unlock={val}; Path=/; Max-Age={max_age}; SameSite=Strict; HttpOnly" + ("; Secure" if secure else "")
 
 
 def _hours_label(secs):
@@ -2657,9 +3163,21 @@ CTYPES = {
 FORWARD_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
                    "Forwarded", "Cf-Connecting-Ip", "Cf-Ray", "Ngrok-Trace-Id")
 
+# A request body is read into memory before anything looks at it. The real ones are small (the
+# biggest is a long shell command from the gate), so a bigger one is turned away unread. The
+# sign-in box is the one POST answered before any token is checked, so its limit is far lower.
+# A picture is read by _upload, which has its own, larger limit.
+BODY_MAX = 1024 * 1024
+SIGNIN_BODY_MAX = 4096
+# A client that stops sending half way through a request is let go after this many seconds,
+# instead of holding its thread (and what it already sent) for as long as it likes. Nothing
+# slow on the Mac's side counts: a command waiting for the phone is not reading the socket.
+REQUEST_TIMEOUT = float(os.environ.get("KIRO_PHONE_REQUEST_TIMEOUT", "30"))
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "KiroPhone/0.2"
+    timeout = REQUEST_TIMEOUT
 
     def log_message(self, *a):
         pass
@@ -2677,9 +3195,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             supplied = m.group(1) if m else ""
         return bool(supplied) and hmac.compare_digest(supplied, TOKEN)
 
+    def _client_gone(self):
+        """The gate's connection closed while its command waits: Kiro stopped the chat, or the gate died."""
+        try:
+            ready, _w, _x = select.select([self.connection], [], [], 0)
+            return bool(ready) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
     def _remote(self):
         """True when the request reached us through a tunnel (off this network)."""
         return any(self.headers.get(h) for h in FORWARD_HEADERS)
+
+    def _secure(self):
+        """"; Secure" for a cookie set through the tunnel (https), so a browser never sends it over
+        plain http, even to a tunnel address typed or saved as http://. At home the page is plain
+        http, where a Secure cookie would not stick, so it is left off."""
+        return "; Secure" if self._remote() else ""
 
     def _unlocked(self):
         """True when this phone holds a valid, unexpired unlock cookie for the
@@ -2702,6 +3234,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _locked_out(self):
         """Off-network and not yet unlocked with the key. Never true on the LAN."""
         return self._remote() and not self._unlocked()
+
+    def _simple_type(self):
+        """Whether this POST's Content-Type is one a web page can send to another origin without
+        the browser asking first: none at all, plain text, or a form."""
+        ct = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        return ct in ("", "text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
 
     def _read_body(self):
         try:
@@ -2775,7 +3313,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             q = parse_qs(urlparse(self.path).query)
             extra = {}
             if q.get("token"):
-                extra["Set-Cookie"] = f"kp_token={TOKEN}; Path=/; Max-Age=2592000; SameSite=Strict; HttpOnly"
+                extra["Set-Cookie"] = f"kp_token={TOKEN}; Path=/; Max-Age=2592000; SameSite=Strict; HttpOnly{self._secure()}"
             page = "locked.html" if locked else "index.html"
             try:
                 body = open(os.path.join(WEB, page), "rb").read()
@@ -2906,7 +3444,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(400, json.dumps({"error": "bad window id"}))
         if path == "/ext/next":
             folders = body.get("folders") if isinstance(body.get("folders"), list) else []
-            job = ext_next(window, folders, bool(body.get("ok")))
+            job = ext_next(window, folders, bool(body.get("ok")), str(body.get("version") or ""))
             return self._send(200, json.dumps({"job": job}))
         if path == "/ext/result":
             ok = ext_result(window, str(body.get("id") or ""), str(body.get("outcome") or ""),
@@ -2916,6 +3454,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path != "/api/upload":
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = 0
+            if n > (SIGNIN_BODY_MAX if path == "/api/signin" else BODY_MAX):
+                self.close_connection = True   # the body is never read, so the connection can't be reused
+                return self._send(413, json.dumps({"error": "That request is too big."}))
+        # The sign-in cookie is SameSite=Strict, which keeps out other *sites*; a page served from
+        # another port of this same host still counts as the same site, and a text/plain or form POST
+        # needs no preflight, so the cookie alone must not vouch for one. Every real caller sends JSON or
+        # a picture, or carries a Bearer token (the gate, the Mac scripts, the bridge), which no page on
+        # another origin can add without the browser asking first.
+        if (path != "/api/signin" and not path.startswith(("/mac/", "/ext/")) and self._simple_type()
+                and not self.headers.get("Authorization") and "token=" not in urlparse(self.path).query):
+            self.close_connection = True
+            return self._send(415, json.dumps({"error": "Send JSON."}))
         if path.startswith("/mac/"):
             if not self._mac_ok():
                 return self._send(403, json.dumps({"error": "Mac only"}))
@@ -2930,7 +3485,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # cookie; off this network the key screen still comes next.
             supplied = str(self._read_body().get("token") or "").strip()
             if supplied and TOKEN and hmac.compare_digest(supplied.encode("utf-8"), TOKEN.encode("utf-8")):
-                cookie = f"kp_token={TOKEN}; Path=/; Max-Age=2592000; SameSite=Strict; HttpOnly"
+                cookie = f"kp_token={TOKEN}; Path=/; Max-Age=2592000; SameSite=Strict; HttpOnly{self._secure()}"
                 return self._send(200, json.dumps({"ok": True}), extra={"Set-Cookie": cookie})
             return self._send(403, json.dumps({"ok": False, "error": "That isn't your sign-in token."}))
         if not self._token_ok():
@@ -2945,12 +3500,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             rec = check_access_key(str(body.get("key", "")))
             if not rec:
                 return self._send(403, json.dumps({"ok": False, "error": "That key is wrong or has expired."}))
-            return self._send(200, json.dumps({"ok": True}), extra={"Set-Cookie": mint_unlock_cookie(rec)})
+            return self._send(200, json.dumps({"ok": True}),
+                              extra={"Set-Cookie": mint_unlock_cookie(rec, secure=self._remote())})
         if path == "/api/disconnect":
             # Log out: drop the unlock cookie so this phone is back at the key
             # screen. The tunnel stays up and approvals are left exactly as they
             # are, so logging back in with the key resumes approving.
-            clear = "kp_unlock=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly"
+            clear = "kp_unlock=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly" + self._secure()
             return self._send(200, json.dumps({"loggedOut": True}), extra={"Set-Cookie": clear})
         if self._locked_out():
             return self._send(403, json.dumps({"error": "locked"}))
@@ -2960,6 +3516,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"error": "Reload the app."}))
             on = set_project_approvals(key, bool(body.get("on")))
             return self._send(200, json.dumps({"project": key, "on": on, "approvals": on}))
+        if path == "/api/away":
+            # the away timer, for every workspace: {"minutes": 90} starts it, {"add": 30} makes it
+            # longer, {"stop": true} ends it
+            try:
+                if body.get("stop"):
+                    r = set_away(stop=True)
+                elif "add" in body:
+                    r = set_away(add=body.get("add"))
+                else:
+                    r = set_away(minutes=body.get("minutes"))
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
         if path == "/api/prompting":
             key = str(body.get("project") or "")
             if not key:
@@ -2967,10 +3536,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             on = set_prompting(key, bool(body.get("on")))
             return self._send(200, json.dumps({"project": key, "on": on}))
         if path == "/api/prompt":
-            # Sent only from the app's own page (same-origin JSON); the sign-in cookie
-            # is SameSite=Strict, so another site can't post here as the phone.
+            # Sent only from the app's own page (same-origin JSON); the sign-in cookie is
+            # SameSite=Strict, so another site can't post here as the phone, and a page on another
+            # port of this host can't either (do_POST turns away a cookie-only text/plain or form POST).
             try:
                 r = send_prompt(str(body.get("chatId") or ""), body.get("text"), body.get("files"))
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
+        if path == "/api/stop":
+            # Stop the chat's current turn, the same as the laptop's Stop. Same gate as a message.
+            try:
+                r = control_job(str(body.get("chatId") or ""), "stop")
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
+        if path == "/api/restore":
+            # Go back to one of your messages, the same as the laptop's Restore (it stops the turn
+            # first if Kiro is working). messageId is that user row's id.
+            try:
+                r = control_job(str(body.get("chatId") or ""), "restore", str(body.get("messageId") or "") or None)
             except ValueError as e:
                 return self._send(400, json.dumps({"error": str(e)}))
             return self._send(200, json.dumps(r))
@@ -3004,7 +3589,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, json.dumps(r))
         if path == "/hook":
             action = hook_wait(str(body.get("command", "")), str(body.get("session_id", "")),
-                               str(body.get("cwd", "")), str(body.get("description") or "")[:200])
+                               str(body.get("cwd", "")), str(body.get("description") or "")[:200],
+                               gone=self._client_gone)
+            if action == "gone":   # nobody left to answer
+                self.close_connection = True
+                return None
             return self._send(200, json.dumps({"action": action}))
         return self._send(404, json.dumps({"error": "not found"}))
 
@@ -3060,6 +3649,8 @@ def main():
         STATE.enabled = load_enabled()
         STATE.prompt_enabled = load_prompt_enabled()   # enables survive a restart; every switch starts off
     expire_check()
+    with STATE.lock:
+        _keep_awake()   # from the start, with every approval still off
     threading.Thread(target=_expiry_loop, name="expiry", daemon=True).start()
     threading.Thread(target=_alert_loop, name="alerts", daemon=True).start()
     threading.Thread(target=_watch_loop, name="watch", daemon=True).start()

@@ -37,6 +37,9 @@ var openSteps = new Set();   // folded step lines the user opened
 var lastDetail = null;    // the open chat, as last shown
 var pendingAt = Date.now();  // when `pending` arrived; each one's `left` counts down from then
 var countdowns = [];      // the Needs you cards' timers, ticked every second
+var away = { on: false, left: 0, label: "" };   // the away timer, as the Mac last said (every workspace)
+var awayBusy = false;     // a change to it is on its way to the Mac
+var awayKnown = false;    // the Mac's server has the timer (one not restarted since doesn't: no row)
 var sending = false;      // a message is on its way to the Mac
 var lastSend = null;      // the open chat's send state from the server
 
@@ -64,6 +67,12 @@ function setConn(ok) { el("conn").className = "conn " + (ok ? "ok" : "bad"); }
 
 function api(path) {
   return fetch(path, { credentials: "same-origin" }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); });
+}
+// What a failed request shows: the browser's own "Failed to fetch" means the Mac could not be reached.
+function friendly(e, fallback) {
+  var m = (e && e.message) || "";
+  if ((e && e.name === "TypeError") || /failed to fetch|networkerror|load failed|network request failed/i.test(m)) return "Couldn't reach the Mac. Try again.";
+  return m.length > 3 ? m : fallback;
 }
 function post(path, body) {
   return fetch(path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })
@@ -94,6 +103,7 @@ function statusLine(c) {
   else if (c.state === "working") { cls = "working"; lead = c.activity ? cap(c.activity) : "Working"; }
   else if (c.newReply) { cls = "newreply"; lead = "New reply"; rest = c.preview ? " \u00B7 " + c.preview : ""; }
   else if (d) { cls = "draft"; lead = "Draft:"; rest = " " + d; }
+  else if (c.stopped) { cls = "stopped"; lead = "Stopped"; rest = c.preview ? " \u00B7 " + c.preview : ""; }
   else { rest = c.preview || ""; }
   var line = text("div", "status " + cls);
   var t = text("span", "st-text");
@@ -101,6 +111,7 @@ function statusLine(c) {
   if (rest) t.appendChild(document.createTextNode(rest));
   line.appendChild(t);
   if (d && cls !== "draft") line.appendChild(text("span", "st-draft", "Draft"));
+  if (c.canStop) line.appendChild(stopButton(c.id));   // a working chat: stop it from here
   return line;
 }
 
@@ -116,37 +127,208 @@ function makeCard(c) {
 }
 
 // ---- a waiting command on the home screen: allow or reject it there, or open its chat ----
-function clock(s) {
+function clock(s) {   // 2:54, or with the away timer 1:29:58
   if (s == null || isNaN(s)) return "";
   s = Math.max(0, Math.round(s));
-  return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2);
+  var h = Math.floor(s / 3600), sec = ("0" + (s % 60)).slice(-2);
+  return h ? h + ":" + ("0" + Math.floor((s % 3600) / 60)).slice(-2) + ":" + sec : Math.floor(s / 60) + ":" + sec;
+}
+// A waiting command's clock. In its last 3 minutes the card shows a bar along its bottom edge that drains
+// to the left (red in the last 30 seconds) and no number. While MORE than 3 minutes remain (the away timer
+// gave it extra time) the card shows the countdown number instead, and the bar starts when 3 minutes are left.
+var BAR_SECS = 180, RED_SECS = 30;
+function paintClock(c) {
+  var s = secsLeft(c.p);
+  if (s == null) { c.el.textContent = ""; if (c.bar) c.bar.hidden = true; return; }
+  if (s > BAR_SECS) { c.el.textContent = clock(s); if (c.bar) c.bar.hidden = true; return; }
+  c.el.textContent = "";
+  if (!c.bar) return;
+  c.bar.hidden = false;
+  c.fill.style.width = Math.max(0, Math.min(100, s / BAR_SECS * 100)).toFixed(1) + "%";
+  c.bar.className = "wc-bar" + (s <= RED_SECS ? " low" : "");
+  c.bar.setAttribute("aria-label", clock(s) + " left");
 }
 function secsLeft(p) { return (p && typeof p.left === "number") ? p.left - (Date.now() - pendingAt) / 1000 : null; }
+
+// A tap answers the command whose button the finger went DOWN on. The page rebuilds its list and the
+// approval sheet every few seconds, and a browser delivers the click to whatever button sits under the
+// finger when it comes up, so a press on one command's tick could land on the next command's tick (the
+// first one answered on the laptop, or timed out, in between). Such a click is ignored.
+var pressed = { id: null, at: 0 };
+document.addEventListener("pointerdown", function (e) {
+  var b = e && e.target && e.target.closest ? e.target.closest("[data-pid]") : null;
+  pressed = { id: b ? b.getAttribute("data-pid") : null, at: Date.now() };
+}, true);
+// each press is used up by the click that follows it (a click with no press before it, such as a
+// screen reader's, is not held to a stale one)
+document.addEventListener("click", function () { setTimeout(function () { pressed = { id: null, at: 0 }; }, 0); }, true);
+function pressedElsewhere(id) { return !!pressed.id && pressed.id !== id && Date.now() - pressed.at < 10000; }
+
+// ---- Stop and Restore from the phone (13 Dec). Stop: a round stop on a working chat in the list,
+// or the round button in the chat while Kiro works. Restore: hold one of your messages, then
+// Restore. The server hands either to the Kiro Phone bridge, which carries it out over Kiro's own
+// agent (the same Stop and Restore the laptop has). ----
+var stopping = false;      // a Stop from the chat's round button is in flight
+var lastControl = null;    // {canStop, canRestore} for the open chat
+// Restore from the phone (13 Dec 2026): Kiro does the same restore as the laptop's button (the same agent call,
+// the same record in the chat's file), but a Kiro window already showing the chat may not redraw it until Kiro
+// is quit and reopened. He accepted that. Set this to false to hide Restore again (holding a message then offers Copy only).
+var RESTORE_ON = true;
+var selMsg = null;         // the held message to restore to: {id, text}
+var selEl = null;          // its element in the timeline (for the blue ring)
+
+// a tap answers the Stop whose button the finger went DOWN on (the list rebuilds under the finger)
+var pressedStop = { id: null, at: 0 };
+document.addEventListener("pointerdown", function (e) {
+  var b = e && e.target && e.target.closest ? e.target.closest("[data-stop]") : null;
+  pressedStop = { id: b ? b.getAttribute("data-stop") : null, at: Date.now() };
+}, true);
+function stopPressedElsewhere(id) { return !!pressedStop.id && pressedStop.id !== id && Date.now() - pressedStop.at < 10000; }
+
+function stopButton(id) {
+  var b = text("span", "cardstop");
+  b.setAttribute("role", "button");
+  b.setAttribute("tabindex", "0");
+  b.setAttribute("data-stop", id);
+  b.setAttribute("aria-label", "Stop this chat");
+  b.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); if (!stopPressedElsewhere(id)) stopChat(id, b); };
+  return b;
+}
+
+function stopChat(chatId, btn) {
+  var inChat = btn && btn.id === "compose-send";
+  if (inChat) { stopping = true; updateSendButton(); } else if (btn) { btn.classList.add("busy"); }
+  post("/api/stop", { chatId: chatId }).then(function () {
+    stopping = false;
+    if (openId === chatId) pollDetail();
+    pollState(); pollList();
+    if (inChat && openId === chatId) updateSendButton();
+  }).catch(function (e) {
+    stopping = false;
+    if (inChat) updateSendButton(); else if (btn) btn.classList.remove("busy");
+    showToast(friendly(e, "Couldn't stop it."));
+  });
+}
+
+function reselect() {   // re-find and ring the held message after the timeline rebuilds
+  selEl = null;
+  if (!selMsg) return;
+  var ns = el("timeline").getElementsByClassName ? el("timeline").getElementsByClassName("msg") : [];
+  for (var i = 0; i < ns.length; i++) {
+    if (ns[i].getAttribute("data-mid") === selMsg.id) { ns[i].classList.add("sel"); selEl = ns[i]; break; }
+  }
+}
+
+function attachRestoreHold(elm, it) {
+  var timer = null, sx = 0, sy = 0;
+  function clear() { if (timer) { clearTimeout(timer); timer = null; } }
+  function go() { timer = null; try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {} enterSelect(it); }
+  elm.addEventListener("touchstart", function (e) { var t = e.touches[0]; sx = t.clientX; sy = t.clientY; timer = setTimeout(go, 500); }, { passive: true });
+  elm.addEventListener("touchmove", function (e) { var t = e.touches[0]; if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) clear(); }, { passive: true });
+  elm.addEventListener("touchend", clear, { passive: true });
+  elm.addEventListener("touchcancel", clear, { passive: true });
+  elm.oncontextmenu = function (e) { if (e && e.preventDefault) e.preventDefault(); enterSelect(it); };
+}
+
+function enterSelect(it) {
+  // the bar always offers Copy; Restore only where it is allowed (and while RESTORE_ON)
+  if (el("msa-restore")) el("msa-restore").hidden = !(lastControl && lastControl.canRestore);
+  selMsg = { id: it.id, text: splitAttached(it.text || "").text };
+  reselect();
+  el("msg-actions").hidden = false;
+}
+
+function exitSelect() {
+  if (selEl) { selEl.classList.remove("sel"); selEl = null; }
+  selMsg = null;
+  if (el("msg-actions")) el("msg-actions").hidden = true;
+  closeRestore();
+}
+
+function openRestore() {
+  if (!selMsg || !lastControl || !lastControl.canRestore) return;
+  var working = !!(lastDetail && lastDetail.state === "working");
+  el("restore-title").textContent = working ? "Stop and restore?" : "Restore to this message?";
+  el("restore-go").disabled = el("restore-cancel").disabled = false;
+  el("restore-sheet").classList.add("open");
+  el("restore-scrim").classList.add("open");
+}
+
+function closeRestore() {
+  if (!el("restore-sheet")) return;
+  el("restore-sheet").classList.remove("open");
+  el("restore-scrim").classList.remove("open");
+}
+
+function doRestore() {
+  if (!selMsg || openId === null) return;
+  var id = openId, mid = selMsg.id, txt = selMsg.text || "";
+  el("restore-go").disabled = el("restore-cancel").disabled = true;
+  post("/api/restore", { chatId: id, messageId: mid }).then(function () {
+    exitSelect();   // closes the sheet and clears the selection
+    if (openId === id) {
+      el("compose-text").value = txt;        // your words go back in the box, as on the laptop
+      drafts[id] = txt;
+      draftWasSaved = !!txt.trim();
+      growBox(); updateSendButton();
+      if (txt.trim()) saveDraftNow(id, txt);
+      pollDetail();
+    }
+  }).catch(function (e) {
+    el("restore-go").disabled = el("restore-cancel").disabled = false;
+    showToast(friendly(e, "Couldn't restore."));
+  });
+}
+
+function copyPlain(s) {
+  s = String(s || "");
+  try { if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) { navigator.clipboard.writeText(s); return; } } catch (e) {}
+  try { var ta = document.createElement("textarea"); ta.value = s; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0"; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); document.body.removeChild(ta); } catch (e) {}
+}
+
+if (el("msa-close")) {
+  el("msa-close").onclick = function () { exitSelect(); };
+  el("msa-copy").onclick = function () { if (selMsg) copyPlain(selMsg.text); exitSelect(); showToast("Copied."); };
+  el("msa-restore").onclick = function () { openRestore(); };
+  el("restore-cancel").onclick = function () { closeRestore(); };
+  el("restore-scrim").onclick = function () { closeRestore(); };
+  el("restore-go").onclick = function () { doRestore(); };
+}
 
 function waitCard(p) {
   var card = text("div", "wcard");
   var top = text("div", "wc-top");
   var chatBtn = text("button", "wc-chat", p.chatTitle || "a chat");
-  var left = text("span", "wc-left", clock(secsLeft(p)));
-  countdowns.push({ el: left, p: p });
-  top.appendChild(chatBtn);
-  top.appendChild(left);
-  var row = text("div", "wc-row");
+  var left = text("span", "wc-left", "");
+  var bar = text("div", "wc-bar"), fill = text("i");
+  bar.setAttribute("role", "img");
+  bar.appendChild(fill);
+  var clk = { el: left, p: p, bar: bar, fill: fill };
+  countdowns.push(clk);
+  paintClock(clk);
   var cmd = text("button", "wc-cmd mono", oneLine(p.command, 300));
   var allow = text("button", "wc-btn wc-allow");
   var reject = text("button", "wc-btn wc-reject");
   allow.setAttribute("aria-label", "Allow: " + oneLine(p.command, 80));
   reject.setAttribute("aria-label", "Reject: " + oneLine(p.command, 80));
-  row.appendChild(cmd);
-  row.appendChild(allow);
-  row.appendChild(reject);
-  card.appendChild(top);
-  card.appendChild(row);
+  allow.setAttribute("data-pid", p.id);
+  reject.setAttribute("data-pid", p.id);
+  // the same size as a chat card (12 Dec, his idea): the chat's name (cut with … to make room) and
+  // the time left, the command under them, and ✓ and ✕ on the right, as tall as the card allows
+  var main = text("div", "wc-main");
+  top.appendChild(chatBtn);
+  top.appendChild(left);
+  main.appendChild(top);
+  main.appendChild(cmd);
+  card.appendChild(main);
+  card.appendChild(allow);
+  card.appendChild(reject);
+  card.appendChild(bar);
   var open = function () { if (p.chatId) openDetail(p.chatId); };
   chatBtn.onclick = open;
   cmd.onclick = open;
-  allow.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); decideFromList(p, "allow", allow, reject); };
-  reject.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); decideFromList(p, "deny", allow, reject); };
+  allow.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); if (!pressedElsewhere(p.id)) decideFromList(p, "allow", allow, reject); };
+  reject.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); if (!pressedElsewhere(p.id)) decideFromList(p, "deny", allow, reject); };
   return card;
 }
 
@@ -162,7 +344,7 @@ function decideFromList(p, decision, a, r) {
 }
 
 function tick() {
-  countdowns.forEach(function (c) { c.el.textContent = clock(secsLeft(c.p)); });
+  countdowns.forEach(paintClock);
   if (shownId) {
     var p = pending.filter(function (x) { return x.id === shownId; })[0];
     if (p) renderSheetLeft(p, openId ? pendingFor(openId).length : 1);
@@ -373,7 +555,7 @@ function doMove(c, folderId, folderName) {
       function () { doMove(c, prev, folderNameOf(prev)); });
   }).catch(function (e) {
     closeMove();
-    showToast((e && e.message) ? e.message : "Couldn't move it", null);
+    showToast(friendly(e, "Couldn't move it"), null);
   });
 }
 
@@ -421,8 +603,7 @@ function renderMarkdown(container, src, page) {
       var buf = []; i++;
       while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i++; }
       if (i < lines.length) i++;
-      var pre = text("pre", "md-pre mono"); pre.textContent = buf.join("\n");
-      container.appendChild(pre); continue;
+      container.appendChild(codeBlock(buf.join("\n"))); continue;
     }
     if (/^\s*$/.test(line)) { i++; continue; }
     var h = line.match(/^\s*(#{1,6})\s+(.*)$/);
@@ -490,6 +671,56 @@ function mdItalic(parent, str) {
     last = m.index + m[0].length;
   }
   if (last < str.length) parent.appendChild(document.createTextNode(str.slice(last)));
+}
+
+// A code block (12 Dec): it wraps instead of scrolling sideways, and its copy button copies all of it
+// in one tap, for a prompt to paste into another chat. The clipboard API needs https (the tunnel); on
+// home Wi-Fi (http) Chrome's older copy command does it. If neither can, the text is selected so the
+// phone's own Copy is one tap away.
+function codeBlock(s) {
+  var wrap = text("div", "md-pre-wrap");
+  var pre = text("pre", "md-pre mono");
+  pre.textContent = s;
+  var b = text("button", "md-copy");
+  b.type = "button";
+  b.setAttribute("aria-label", "Copy");
+  b.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); copyText(s, b, pre); };
+  wrap.appendChild(pre);
+  wrap.appendChild(b);
+  return wrap;
+}
+function copyText(s, btn, pre) {
+  var done = function () {
+    btn.className = "md-copy done";
+    btn.setAttribute("aria-label", "Copied");
+    setTimeout(function () { btn.className = "md-copy"; btn.setAttribute("aria-label", "Copy"); }, 1500);
+  };
+  var older = function () {
+    var ok = false, ta = null;
+    try {
+      ta = document.createElement("textarea");
+      ta.value = s;
+      ta.setAttribute("readonly", "");   // no keyboard
+      ta.style.position = "fixed"; ta.style.top = "0"; ta.style.left = "0"; ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      if (ta.setSelectionRange) ta.setSelectionRange(0, s.length);
+      ok = !!document.execCommand("copy");
+    } catch (e) { ok = false; }
+    try { if (ta) document.body.removeChild(ta); } catch (e) {}
+    return ok;
+  };
+  var fail = function () {
+    try {
+      var r = document.createRange(), sel = window.getSelection();
+      r.selectNodeContents(pre); sel.removeAllRanges(); sel.addRange(r);
+    } catch (e) {}
+    showToast("Couldn't copy. The text is selected: tap Copy.");
+  };
+  var api = typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext;
+  if (api) navigator.clipboard.writeText(s).then(done, function () { if (older()) done(); else fail(); });
+  else if (older()) done();
+  else fail();
 }
 
 function messageBody(it) {
@@ -621,9 +852,15 @@ function renderHome(data) {
     n.others.forEach(function (c) { frag.appendChild(makeCard(c)); });
     chats.forEach(function (c) { if (n.withCmd[c.id] || c.state === "waiting") used[c.id] = true; });
   }
+  // a chat that just answered, until you open it on the phone: right under Needs you, so it isn't down in a folder
+  var fresh = chats.filter(function (c) { return !used[c.id] && c.state !== "working" && c.newReply; });
+  if (fresh.length) {
+    frag.appendChild(secHead("New reply", "fresh"));
+    fresh.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
+  }
   var working = chats.filter(function (c) { return !used[c.id] && c.state === "working"; });
   if (working.length) {
-    frag.appendChild(secHead("Working"));
+    frag.appendChild(secHead("Working", "working"));
     working.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
   }
   var rest = chats.filter(function (c) { return !used[c.id]; });
@@ -691,19 +928,21 @@ function pollList() {
 function pendingFor(id) { return pending.filter(function (p) { return p.chatId && p.chatId === id; }); }
 
 // The chat bar's time, in words: the server's "5s ago" / "4m ago" / "2h ago" / "3d ago" read as
-// "just now" for the first minute, then "4 min ago", "2 hours ago", "3 days ago".
-function finishedAgo(ago) {
+// "<verb> just now" for the first minute, then "<verb> 4 min ago", "2 hours ago", "3 days ago".
+function agoLabel(verb, ago) {
   var m = /^(\d+)([smhd]) ago$/.exec(String(ago || ""));
-  if (!m) return ago ? "Finished " + ago : "Finished";
+  if (!m) return ago ? verb + " " + ago : verb;
   var n = +m[1], unit = { m: " min", h: n === 1 ? " hour" : " hours", d: n === 1 ? " day" : " days" }[m[2]];
-  return m[2] === "s" ? "Finished just now" : "Finished " + n + unit + " ago";
+  return m[2] === "s" ? verb + " just now" : verb + " " + n + unit + " ago";
 }
+function finishedAgo(ago) { return agoLabel("Finished", ago); }
 
 function detailStatus(d) {
   var mine = pendingFor(d.id).length;
   if (mine) return { cls: "waiting", text: mine > 1 ? mine + " commands to approve" : "Approve a command" };
   if (d.state === "working") return { cls: "working", text: d.activity ? cap(d.activity) : "Working" };
   if (d.state === "waiting") return { cls: "waiting", text: cap(d.waiting || "approve a command") };
+  if (d.stopped) return { cls: "", text: agoLabel("Stopped", d.ago) };
   return { cls: "", text: finishedAgo(d.ago) };
 }
 
@@ -739,11 +978,23 @@ function renderComposer(s) {
 function updateSendButton() {
   var b = el("compose-send");
   var t = el("compose-text");
+  // While Kiro is working (and Stop is possible), the round button is a grey Stop. A hold still
+  // opens the picture picker, as always; a tap stops the chat.
+  if (lastControl && lastControl.canStop) {
+    b.className = "compose-send cstop";
+    b.setAttribute("data-mode", "stop");
+    b.setAttribute("aria-label", "Stop");
+    b.textContent = "";
+    b.disabled = stopping;
+    t.className = "compose-text";
+    return;
+  }
   var typed = (t.value || "").trim().length > 0;
-  // One round button: a plus (add pictures) while there is nothing to send, an arrow (send) once there is.
+  // Otherwise one round button: a plus (add pictures) while there's nothing to send, an arrow (send) once there is.
   var ready = typed || attachments.length > 0;
   b.disabled = sending || (ready ? (!lastSend || !lastSend.can) : attachments.length >= 3);
   b.className = "compose-send " + (sending ? "busy" : ready ? "ready" : "add");
+  b.setAttribute("data-mode", sending ? "busy" : ready ? "ready" : "add");
   b.textContent = sending ? "\u2026" : "";
   b.setAttribute("aria-label", ready ? "Send. Hold to add pictures" : "Add pictures");
   t.className = "compose-text" + (draftWasSaved && typed ? " draft" : "");
@@ -815,25 +1066,50 @@ function addAttachments(files) {
     if (f.size > 10 * 1024 * 1024) { showToast("That picture is over 10 MB."); return; }
     var url = null;
     try { url = window.URL && window.URL.createObjectURL ? window.URL.createObjectURL(f) : null; } catch (e) {}
-    attachments.push({ file: f, name: f.name || "screenshot", size: f.size || 0, url: url });
+    var a = { file: f, name: f.name || "screenshot", size: f.size || 0, url: url };
+    attachments.push(a);
+    // A copy in the page straight away, so sending doesn't need the phone to read the file again later
+    // (a screenshot still being saved, or the picker's access lapsing, makes that fail before anything
+    // reaches the Mac). A picture that can't be read even now comes off with a note.
+    if (f.arrayBuffer && typeof Blob !== "undefined") {
+      a.reading = f.arrayBuffer().then(function (buf) { a.copy = new Blob([buf], { type: f.type }); }, function () {
+        dropUrl(a);
+        attachments = attachments.filter(function (x) { return x !== a; });
+        renderAttachments(); updateSendButton();
+        showToast("Couldn't read that picture. Attach it again.");
+      });
+    }
   });
   renderAttachments();
   updateSendButton();
 }
 
 // Each picture goes to the Mac first (into the chat's workspace); the message then names them.
+// A picture that already went up (a Send that failed after it, tried again) is not sent twice:
+// it remembers where it was saved, for that chat.
 function uploadAll(id) {
   var paths = [];
   var chain = Promise.resolve();
   attachments.forEach(function (a) {
     chain = chain.then(function () {
-      return fetch("/api/upload?chat=" + encodeURIComponent(id), {
-        method: "POST", credentials: "same-origin", body: a.file,
-        headers: { "Content-Type": a.file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(a.name) },
-      }).then(function (r) {
+      if (a.saved && a.saved.chat === id) { paths.push(a.saved.path); return; }
+      // the connection dropping mid-upload gets one more try, a moment later
+      var up = function (tries) {
+        return Promise.resolve(a.reading).then(function () {
+          return fetch("/api/upload?chat=" + encodeURIComponent(id), {
+            method: "POST", credentials: "same-origin", body: a.copy || a.file,
+            headers: { "Content-Type": a.file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(a.name) },
+          });
+        }).catch(function (e) {
+          if (tries < 1 || !e || e.name !== "TypeError") throw e;
+          return new Promise(function (r) { setTimeout(r, UPLOAD_RETRY_MS); }).then(function () { return up(tries - 1); });
+        });
+      };
+      return up(1).then(function (r) {
         if (r.status === 404) throw new Error("The Kiro Phone server on the Mac needs a restart before it can take pictures. Nothing was sent.");
         return r.json().catch(function () { return {}; }).then(function (j) {
           if (!r.ok) throw new Error(j.error || ("" + r.status));
+          a.saved = { chat: id, path: j.path };
           paths.push(j.path);
         });
       });
@@ -841,6 +1117,8 @@ function uploadAll(id) {
   });
   return chain.then(function () { return paths; });
 }
+
+var UPLOAD_RETRY_MS = 1500;
 
 // Drafts: saved on the Mac a second after typing stops, and when you leave the chat.
 function saveDraftNow(id, val) {
@@ -882,7 +1160,9 @@ function sendMessage() {
     pollDetail(); pollState();
   }).catch(function (e) {
     sending = false;
-    showToast((e && e.message && e.message.length > 3) ? e.message : "Couldn't send it. Try again.");
+    // The Mac says a picture it was sent is gone ("Attach it again"): send them all up afresh next time.
+    if (e && /Attach/.test(e.message || "")) attachments.forEach(function (a) { a.saved = null; });
+    showToast(friendly(e, "Couldn't send it. Try again."));
     if (openId === id) renderComposer(lastSend);
     pollDetail();
   });
@@ -933,6 +1213,7 @@ function messageEl(it) {
   } else {
     m.appendChild(text("div", null, it.text));
   }
+  if (it.who === "you" && it.id) { m.setAttribute("data-mid", it.id); attachRestoreHold(m, it); }   // hold to restore to here
   return m;
 }
 
@@ -1230,6 +1511,7 @@ function saveViewerItem() {
 
 function renderDetail(d) {
   lastDetail = d;
+  lastControl = { canStop: !!d.canStop, canRestore: RESTORE_ON && !!d.canRestore };
   el("heading").textContent = d.title;
   var st = detailStatus(d);
   el("sub").className = "sub " + st.cls;
@@ -1248,7 +1530,7 @@ function renderDetail(d) {
   var items = d.timeline || [];
   var last = items.length ? items[items.length - 1] : null;
   var phones = items.filter(function (it) { return it.phone; }).length;
-  var sig = d.id + "|" + items.length + "|" + (last ? last.who + last.text.length : "") + "|" + phones + "|" + d.state;
+  var sig = d.id + "|" + items.length + "|" + (last ? last.id + last.who + last.text.length : "") + "|" + phones + "|" + d.state;
   if (!firstForChat && sig === renderDetail.sig) return;
 
   var atBottom = (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - 140);
@@ -1268,6 +1550,7 @@ function renderDetail(d) {
   }
   renderDetail.curId = d.id;
   renderDetail.sig = sig;
+  if (selMsg) reselect();   // the timeline was rebuilt: put the blue ring back on the held message
   if (firstForChat || atBottom) window.scrollTo(0, document.body.scrollHeight);
   else window.scrollTo(0, prevY);
 }
@@ -1280,6 +1563,7 @@ function pollDetail() {
 function openDetail(id) {
   if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; stashAttachments(openId); }
   closeOverlays();
+  exitSelect();
   el("rbtn").hidden = true;
   openId = id;
   expandedIds = new Set();
@@ -1307,6 +1591,7 @@ function openDetail(id) {
 function closeDetail() {
   if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; stashAttachments(openId); }
   closeOverlays();
+  exitSelect();
   el("rbtn").hidden = true;
   openId = null;
   tucked = false;
@@ -1466,7 +1751,8 @@ function dotStates() {
 function renderHeaderButton() {
   var d = dotStates();
   appr = d.appr === "on";
-  el("hbtn").className = "hbtn " + (!d.can ? "view" : (appr ? "on" : "off"));
+  el("hbtn").className = "hbtn " + (!d.can ? "view" : (appr ? "on" : "off")) + (away.on ? " away" : "");
+  el("hdot-away").hidden = !away.on;
   el("hdot-appr").className = "hdot " + d.appr;
   el("hdot-pr").className = "hdot " + d.pr;
   var say = { on: "on", off: "off", na: "not enabled on the Mac" };
@@ -1508,6 +1794,64 @@ function renderControls() {
   var d = dotStates();
   el("ctl-dot-appr").className = "hdot " + d.appr;
   el("ctl-dot-pr").className = "hdot " + d.pr;
+  renderAway();
+}
+
+// The away timer's row in the sheet, with a switch like the other two (12 Dec). Turning it on shows the
+// lengths to pick from, and picking one starts the timer; turning it on and then off again picks
+// nothing. While it runs: when it ends, and two ways to make it longer; turning it off stops it. Plus
+// the line under the home screen's name.
+var AWAY_PICKS = [[30, "30 min"], [60, "1 h"], [90, "1 h 30"], [120, "2 h"], [180, "3 h"]];
+var AWAY_MORE = [[30, "+30 min"], [60, "+1 h"]];
+var awayChoosing = false;   // the switch was turned on and the lengths show; none picked yet
+function renderAway() {
+  var on = !!away.on, choosing = !on && awayChoosing;
+  el("away-row").hidden = !awayKnown;
+  el("away-chips").hidden = !awayKnown || !(on || choosing);
+  el("away-note").textContent = on ? "until " + away.label : "every workspace";
+  el("away-note").className = "ctl-note" + (on ? " on" : "");
+  var sw = el("away-switch");
+  sw.className = "switch" + (on || choosing ? " on" : "");
+  sw.setAttribute("aria-checked", on || choosing ? "true" : "false");
+  sw.disabled = awayBusy;
+  var sig = on + "|" + choosing + "|" + awayBusy;
+  if (renderAway.sig !== sig) {   // rebuilt only when it changes, not on every poll, so a tap isn't lost
+    renderAway.sig = sig;
+    var box = el("away-chips");
+    box.innerHTML = "";
+    (on ? AWAY_MORE : AWAY_PICKS).forEach(function (p) {
+      var b = text("button", "away-chip", p[1]);
+      b.disabled = awayBusy;
+      b.setAttribute("aria-label", on ? p[1].replace("+", "") + " longer" : "Away for " + p[1]);
+      b.onclick = function () { setAway(on ? { add: p[0] } : { minutes: p[0] }); };
+      box.appendChild(b);
+    });
+  }
+  el("hero-away").hidden = !on;
+  el("hero-away").textContent = on ? "Away until " + away.label : "";
+}
+function setAway(body) {
+  if (awayBusy) return;
+  awayBusy = true;
+  renderAway();
+  post("/api/away", body).then(function (r) {
+    awayBusy = false;
+    awayChoosing = false;
+    away = r || { on: false };
+    renderHeaderButton(); renderAway();
+    pollState();
+  }).catch(function (e) {
+    awayBusy = false;
+    renderAway();
+    showToast(friendly(e, "Couldn't change the timer. Try again."));
+  });
+}
+
+function toggleAway() {
+  if (awayBusy) return;
+  if (away.on) { setAway({ stop: true }); return; }
+  awayChoosing = !awayChoosing;
+  renderAway();
 }
 
 function openControls() {
@@ -1518,6 +1862,7 @@ function openControls() {
 function closeControls() {
   el("ctl-scrim").className = "ctl-scrim";
   el("ctl-sheet").className = "ctl-sheet";
+  if (awayChoosing) { awayChoosing = false; renderAway(); }   // closed without picking a length: still off
 }
 
 function renderSheetLeft(p, count) {
@@ -1548,6 +1893,8 @@ function renderSheet() {
     el("sheet-desc").hidden = !p.desc;
     el("sheet-desc").textContent = p.desc || "";
     renderSheetLeft(p, mine.length);
+    el("allow").setAttribute("data-pid", p.id);   // which command these two buttons answer right now
+    el("reject").setAttribute("data-pid", p.id);
     el("allow").disabled = el("reject").disabled = false;
   } else if (!mine.length) {
     shownId = null;
@@ -1562,6 +1909,9 @@ function applyState(st, fromList) {
   promptOnKeys = (st && st.promptOn) || [];
   promptableKeys = (st && st.promptable) || [];
   promptLeftToday = (st && typeof st.promptLeft === "number") ? st.promptLeft : null;
+  awayKnown = !!(st && st.away);
+  if (!awayBusy) away = (st && st.away) || { on: false, left: 0, label: "" };
+  if (away.on) awayChoosing = false;   // started (here or from another phone): nothing left to pick
   renderFooter();
   renderSheet();
   if (onKeys.slice().sort().join(",") !== was) renderDrawer();  // keep the drawer's On/Off tags current
@@ -1576,6 +1926,7 @@ function pollState() { api("/api/state").then(function (st) { setConn(true); app
 
 function decidePending(decision) {
   if (!shownId) return;
+  if (pressedElsewhere(shownId)) return;   // the finger went down on another command's button: not this one
   var id = shownId;
   el("allow").disabled = el("reject").disabled = true;
   post("/api/decide", { id: id, decision: decision }).then(function () {
@@ -1645,7 +1996,9 @@ function openPicker() {
   b.addEventListener("contextmenu", function (e) { if (e && e.preventDefault) e.preventDefault(); });
   b.onclick = function () {
     if (held) { held = false; return; }
-    if (b.className.indexOf("add") >= 0) openPicker(); else sendMessage();
+    var mode = b.getAttribute("data-mode");
+    if (mode === "stop") { if (openId !== null) stopChat(openId, b); return; }
+    if (mode === "add") openPicker(); else sendMessage();
   };
 })();
 el("attach-input").addEventListener("change", function () {
@@ -1669,6 +2022,7 @@ el("reject").onclick = function () { decidePending("deny"); };
 el("scrim").onclick = function () { if (openId && pendingFor(openId).length) { tucked = true; renderSheet(); } };
 el("tucked").onclick = function () { tucked = false; renderSheet(); };
 el("move-scrim").onclick = closeMove;
+el("away-switch").onclick = toggleAway;
 el("rbtn").onclick = openRendersList;
 el("rl-scrim").onclick = function () { closeRendersList(); };
 el("vw-close").onclick = function () { closeViewer(); };

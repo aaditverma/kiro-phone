@@ -197,8 +197,8 @@ try:
     check("Prompting switches on", r.get("on") is True and keyA in state().get("promptOn", []), r)
 
     ss = send_state("a1")
-    check("a chat no Kiro window has open gets the 'open it on your Mac' note",
-          ss.get("show") == "note" and "Open this chat" in ss.get("note", ""), ss)
+    check("a chat no Kiro window has open (and no new bridge on its folder) gets the 'open it on your Mac' note",
+          ss.get("show") == "note" and "in a Kiro window" in ss.get("note", ""), ss)
     lease("a1", os.getpid())
     ss = send_state("a1")
     check("no bridge running: says so", ss.get("show") == "note" and "bridge" in ss.get("note", ""), ss)
@@ -207,7 +207,7 @@ try:
     check("open chat, bridge running, idle: the box with Send", ss.get("show") == "box" and ss.get("can") is True
           and "10 of 10 left" in ss.get("hint", ""), ss)
     lease("a2", 999999)
-    check("a lease whose process is gone doesn't count", "Open this chat" in (send_state("a2").get("note") or ""))
+    check("a lease whose process is gone doesn't count", "in a Kiro window" in (send_state("a2").get("note") or ""))
 
     # send: the window that holds the chat takes it
     t, out = send_async("a1", "hello from the phone")
@@ -344,6 +344,15 @@ try:
     r = subprocess.run([sys.executable, os.path.join(APP, "prompting"), "status"], capture_output=True, text=True,
                        env=dict(os.environ, KIRO_PHONE_PORT=PORT, KIRO_PHONE_MACKEY=os.path.join(tmp, "mac-key")))
     check("`prompting status` lists it and today's count", r.returncode == 0 and "projA" in r.stdout and "used today" in r.stdout,
+          r.stdout + r.stderr)
+    # a web proxy that doesn't exempt 127.0.0.1 (set in the environment, as a Mac gets one) must not make
+    # the script say the server isn't running
+    proxied = dict(os.environ, KIRO_PHONE_PORT=PORT, KIRO_PHONE_MACKEY=os.path.join(tmp, "mac-key"),
+                   http_proxy="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9", all_proxy="http://127.0.0.1:9")
+    for k in ("no_proxy", "NO_PROXY"):
+        proxied.pop(k, None)
+    r = subprocess.run([sys.executable, os.path.join(APP, "prompting"), "status"], capture_output=True, text=True, env=proxied)
+    check("`prompting status` still reaches the server with a web proxy set", r.returncode == 0 and "projA" in r.stdout,
           r.stdout + r.stderr)
 
     # restart: the enable survives, the switch starts off

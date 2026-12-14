@@ -122,6 +122,7 @@ they were noted. "Now → next" at the bottom is where things stand.
   the home Wi-Fi and the phone's hotspot.
 - Fourth commit (10 Dec): phone alerts, the server and the quick tunnel started at
   login, the sign-in page, and the quick-tunnel steps in the README.
+- 14 Dec: phases 23 to 25 pushed.
 - The working notes stay on the Mac. This file is the clean copy of the timeline.
 
 ### Phase 16: Phone alerts (7 to 8 Dec)
@@ -229,15 +230,50 @@ they were noted. "Now → next" at the bottom is where things stand.
   - An unanswered command waits 3 minutes for the phone before it asks on the laptop (it was
     1 minute 50). Kiro's own limit on the check went up with it, to 200 seconds, so a command
     still never runs without an answer.
+  - An away timer, for the metro: while it runs, every command waits for the phone until it ends
+    (3 hours at most) instead of going to the laptop after 3 minutes. It has its own switch in
+    the two-dot sheet, which asks how long when turned on, and shows as a clock by the dots.
+    Kiro's own limit on the check is now 3 h 10 min, so it still outlasts every wait.
+  - The sheet's switches are smaller, and its rows are evenly spaced.
+  - Sending pictures copes with a shaky connection: the page keeps its own copy of each picture,
+    and a dropped upload is tried once more.
+  - Code blocks in a chat wrap instead of scrolling sideways, and each has a copy button, so a
+    prompt meant for another chat can be copied in one tap.
+  - A waiting command's card on the home screen is the same height as a chat card: the chat's
+    name is cut short to fit, and the tick and the cross are as big as the card allows.
   - A chat's pictures and write-ups open on the phone. Each shows as a card under the message
     that made it instead of a line of code. A tap opens it full screen, with zoom, a swipe to the
     chat's other pictures, and Save (drawings as PNGs). A picture button in the chat's top bar
     lists everything the chat made. The server hands over only what Kiro's own records list for
     a chat the phone can see, and a drawing opened by itself can't run anything.
+
+### Phase 24: staying reachable while away (12 Dec)
+- **Why:** the away address died overnight twice. Kiro Phone kept the Mac awake only while
+  approvals were on, so the Mac fell asleep an hour after it was last used, and Cloudflare drops
+  a free tunnel that has been offline for about 15 minutes.
+- **Built:**
+  - The Mac stays awake whenever Kiro Phone runs, approvals on or off. The screen still turns
+    off, and closing the lid still sleeps it.
+  - When Cloudflare no longer knows the tunnel, Kiro Phone restarts it once the Mac has been
+    awake for a minute, and the new address comes to the phone as an alert. A lost connection on
+    its own, such as a short power cut, is left to come back with the same address.
+
+### Phase 25: Stop and Restore from the phone (13 Dec)
+- **Built:**
+  - A Stop button on a working chat: on its card on the home screen, and in the chat, where the
+    round button turns into Stop while Kiro works.
+  - Press and hold one of your messages for Copy and Restore. Restore takes the chat back to that
+    message, as Restore does on the laptop, and stops the turn first if Kiro is working.
+  - Both go through the bridge extension in the Kiro window that has the chat open, so they need
+    Prompting on and the bridge from 13 Dec.
+  - A chat restored on the laptop looks the same on the phone, and an alert says it was restored.
+  - A message for a chat that no Kiro window has open: a window on that chat's own folder opens it
+    first, then sends the message.
+
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making
-  folders, phone alerts, drafts and sending prompts with screenshots work on the home Wi-Fi, on
-  the phone's hotspot and, through the quick tunnel, from any network. Anyone can set it up on
-  their own Mac with `./setup`, and add folders with `./setup --folders`.
+  folders, phone alerts, drafts, sending prompts with screenshots, and stopping and restoring chats
+  work on the home Wi-Fi, on the phone's hotspot and, through the quick tunnel, from any network.
+  Anyone can set it up on their own Mac with `./setup`, and add folders with `./setup --folders`.
 - **Next:** PDFs with a message, and accepting Kiro's file-change reviews from the phone.
-- **Later:** new chats from the phone, and a Stop button if Kiro adds one.
+- **Later:** new chats from the phone.

@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -189,10 +190,12 @@ try:
     hook = mod.HOOK_JSON["hooks"][0]
     gate_src = open(os.path.join(APP, "gate.py")).read()
     check("hook timeout is on the hook entry (Kiro ignores it inside action)",
-          hook.get("timeout") == 200 and "timeout" not in hook["action"], hook)
-    check("hook waits longer than the phone (180 s) and the gate's request (190 s)",
-          hook["timeout"] > mod.HOOK_TIMEOUT and "timeout=190" in gate_src and hook["timeout"] > 190
-          and 190 > mod.HOOK_TIMEOUT)
+          hook.get("timeout") == 11400 and "timeout" not in hook["action"], hook)
+    m = re.search(r"^WAIT_LIMIT = (.+?)\s*(#|$)", gate_src, re.M)
+    gate_limit = eval(m.group(1), {}) if m else 0   # e.g. 3 * 3600 + 120
+    check("in order: the phone's 3 minutes < the longest away wait (3 h) < the gate's request < Kiro's hook limit",
+          mod.HOOK_TIMEOUT == 180 and mod.AWAY_MAX == 10800 and mod.HOOK_TIMEOUT < mod.AWAY_MAX < gate_limit < hook["timeout"]
+          and "timeout=WAIT_LIMIT" in gate_src, (mod.HOOK_TIMEOUT, mod.AWAY_MAX, gate_limit, hook["timeout"]))
 
     P = projects()
     check("server up, workspaces discovered", {"alpha", "beta", "delta", "main"} <= set(P), sorted(P))
@@ -335,9 +338,10 @@ try:
     check("off while waiting -> laptop asks", rc == 0 and ASK in out, (rc, out))
     check("alpha's real rules restored", open(rules_path(ALPHA)).read() == ORIGINAL
           and not os.path.exists(rules_path(ALPHA) + ".kpbak"))
-    check("flag gone once nothing is on", not os.path.exists(flag))
+    check("flag stays through the grace window once nothing is on, naming nothing (engine test: it goes after)",
+          os.path.exists(flag) and json.load(open(flag)).get("on") == [], os.path.exists(flag) and open(flag).read())
     time.sleep(0.4)
-    check("keep-awake stopped once nothing is on", not caf_running())
+    check("keep-awake still running once nothing is on (it runs as long as the server)", caf_running())
     p = shell(SID["alpha"], ALPHA)
     rc, out = finish(p)
     check("a command just after switching off -> laptop asks", rc == 0 and ASK in out, (rc, out))
@@ -454,12 +458,39 @@ try:
     check("...status no longer lists anything with no expiry", rc == 0 and "no expiry" not in out, out)
     rc, out = cli("enable", "main")
     check("...it can be enabled like any other workspace", rc == 0 and out.startswith("main is enabled until"), out)
+    # a web proxy that doesn't exempt 127.0.0.1 must not make the script say the server isn't running
+    penv = dict(env, http_proxy="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9", all_proxy="http://127.0.0.1:9")
+    for k in ("no_proxy", "NO_PROXY"):
+        penv.pop(k, None)
+    r = subprocess.run([sys.executable, os.path.join(APP, "approvals"), "status"], cwd=tmp, env=penv,
+                       capture_output=True, text=True, timeout=30)
+    check("`approvals status` still reaches the server with a web proxy set", r.returncode == 0 and "main" in r.stdout, r.stdout + r.stderr)
 
     # the page
     with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/" % PORT,
                                 headers={"Authorization": "Bearer " + TOKEN}), timeout=5) as r:
         page = r.read().decode()
     check("side menu explains how to enable", "approvals enable &lt;name&gt;" in page)
+
+    # enabled.json or prompting.json holding valid JSON in another shape: the server still starts,
+    # with nothing enabled (it used to stop at start-up, leaving the phone with no server at all)
+    prompt_file = os.path.join(tmp, "prompting.json")   # a test server keeps it beside the rules file
+    for label, body in (("a list", "[1]"), ("a string", '"x"'), ("workspaces as a list", '{"workspaces": [1]}'),
+                        ("a workspace that is a number", '{"workspaces": {"k": 5}}')):
+        srv.terminate()
+        srv.wait(timeout=5)
+        for fname in (enabled_file, prompt_file):
+            with open(fname, "w") as f:
+                f.write(body)
+        srv = start_server()
+        try:
+            up = urllib.request.urlopen("http://127.0.0.1:%s/healthz" % PORT, timeout=2).status == 200
+        except Exception:
+            up = False
+        check("the server starts with enabled.json and prompting.json holding " + label, up and srv.poll() is None)
+        if up:
+            P = projects()
+            check("...and nothing is enabled", not any(p["approvable"] or p["promptable"] for p in P.values()), P)
 finally:
     try:
         srv.terminate()

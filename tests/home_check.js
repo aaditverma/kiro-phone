@@ -10,6 +10,16 @@ const path = require("path");
 const vm = require("vm");
 
 class El {
+  // the browser's classList, on top of className (the page's restore and stop code use it)
+  get classList() {
+    const self = this, list = () => String(self.className || "").split(/\s+/).filter(Boolean);
+    return {
+      add(...cs) { const s = list(); cs.forEach((c) => { if (!s.includes(c)) s.push(c); }); self.className = s.join(" "); },
+      remove(...cs) { self.className = list().filter((x) => !cs.includes(x)).join(" "); },
+      contains(c) { return list().includes(c); },
+      toggle(c, on) { const has = list().includes(c); const want = on === undefined ? !has : !!on; if (want !== has) { if (want) this.add(c); else this.remove(c); } return want; },
+    };
+  }
   constructor(id, tag) {
     this.id = id || ""; this.tagName = tag || "div";
     this.className = ""; this._text = ""; this.hidden = false; this.disabled = false; this.value = "";
@@ -36,8 +46,11 @@ const document = {
   createElement: (t) => new El("", t),
   createTextNode: (t) => { const e = new El("", "#text"); e.textContent = t; return e; },
   createDocumentFragment: () => new El("", "#fragment"),
-  addEventListener() {},
+  listeners: {},
+  addEventListener(t, fn) { (document.listeners[t] = document.listeners[t] || []).push(fn); },
 };
+// a finger going down on `el` (what the browser tells the page first): the page's own listeners run
+const fingerDown = (el) => (document.listeners.pointerdown || []).forEach((fn) => fn({ target: { closest: (sel) => (el.attrs && "data-pid" in el.attrs ? el : null) } }));
 byId.composer = new El("composer"); byId.composer.hidden = true;
 const store = { kp_project: "mn" };
 const localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
@@ -54,6 +67,7 @@ let PENDING = [{ id: "p1", command: "git log --oneline -3", ago: "now", chatId: 
                  projectName: "kiro-phone", left: 102, desc: "Show the last three commits" }];
 const posts = [];
 const uploads = [];
+const promptRefusals = [];   // each entry makes the next /api/prompt fail with that message
 let detail = null;
 const stateNow = () => ({ approvals: true, on: ["mn"], arming: [], pending: PENDING, promptOn: ["mn"], promptable: ["mn"], promptLeft: 20 });
 function reply(data, status) { status = status || 200; return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) }); }
@@ -66,7 +80,10 @@ function fetch(url, opts) {
     const body = JSON.parse(opts.body || "{}");
     posts.push({ url, body });
     if (url === "/api/decide") { PENDING = PENDING.filter((p) => p.id !== body.id); return reply({ ok: true }); }
-    if (url === "/api/prompt") return reply({ ok: true, left: 19 });
+    if (url === "/api/prompt") {
+      if (promptRefusals.length) return reply({ error: promptRefusals.shift() }, 400);   // the Mac turns this Send down
+      return reply({ ok: true, left: 19 });
+    }
     return reply({ ok: true });
   }
   if (url === "/api/projects") return reply({ projects: [{ key: "mn", name: "kiro-phone", chats: 6, working: 1, needs: 1, approvable: true, left: "no expiry", until: null, promptLeftDays: "5 days left" }] });
@@ -105,15 +122,21 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   check("home: amber line counts the waiting commands", byId["hero-needs"].hidden === false && byId["hero-needs"].textContent === "1 command needs you",
         byId["hero-needs"].textContent);
   check("home: the summary says what else is going on", byId["hero-sum"].textContent === "1 working \u00B7 1 new reply \u00B7 2 drafts", byId["hero-sum"].textContent);
-  check("home: Needs you, then Working, then folders", JSON.stringify(heads().slice(0, 2)) === JSON.stringify(["Needs you", "Working"])
+  check("home: Needs you, then New reply, then Working, then folders", JSON.stringify(heads().slice(0, 3)) === JSON.stringify(["Needs you", "New reply", "Working"])
         && find(byId.list, "folder-name").map((e) => e.textContent).join() === "Fixes,No folder", JSON.stringify(heads()));
   const w = find(byId.list, "wcard")[0];
   check("Needs you: one card for the waiting command", find(byId.list, "wcard").length === 1);
   check("its card names the chat and shows the command", w && find(w, "wc-chat")[0].textContent === "Release notes"
         && find(w, "wc-cmd")[0].textContent === "git log --oneline -3");
-  check("its countdown has no 'left'", w && find(w, "wc-left")[0].textContent === "1:42", w && find(w, "wc-left")[0].textContent);
+  const bar = () => find(w, "wc-bar")[0], fill = () => find(w, "wc-bar")[0].children[0];
+  check("inside 3 minutes: a bar and no number", find(w, "wc-left")[0].textContent === "" && bar().hidden === false, find(w, "wc-left")[0].textContent);
+  check("the bar is as full as the time left (102 of 180 s)", fill().style.width === "56.7%", fill().style.width);
   now += 5000; ctx.tick();
-  check("the countdown ticks down", find(w, "wc-left")[0].textContent === "1:37", find(w, "wc-left")[0].textContent);
+  check("the bar drains as time passes (97 of 180 s)", fill().style.width === "53.9%", fill().style.width);
+  now += 70000; ctx.tick();
+  check("the last 30 seconds: the bar turns red", bar().className === "wc-bar low", bar().className);
+  now -= 75000; ctx.tick();
+  check("(back to 102 s) not red", bar().className === "wc-bar", bar().className);
   check("a waiting chat isn't repeated in its folder", !cardOf("Release notes"));
   check("a working chat sits under Working, line in blue words", lineOf("Prompt limit") && lineOf("Prompt limit").className === "status working"
         && lineOf("Prompt limit").textContent === "Editing server.py", lineOf("Prompt limit") && lineOf("Prompt limit").textContent);
@@ -124,7 +147,9 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   check("an ordinary finished chat: grey line, no tags", lineOf("Install Tailscale").className === "status idle"
         && find(byId.list, "pill").length === 0, lineOf("Install Tailscale").className);
   check("times are short (now, 25m)", find(cardOf("Sign-in page fixes"), "when")[0].textContent === "25m");
-  check("the folder dot is green for a new reply", find(byId.list, "folder-dot").some((d) => d.className === "folder-dot newreply"));
+  const order = find(byId.list, "sec-head").map((e) => e.textContent), cards = find(byId.list, "card").map((c) => c.children[0].children[0].textContent);
+  check("a new reply sits under its own heading, above Working, and not again in its folder", cards.indexOf("Sign-in page fixes") === cards.lastIndexOf("Sign-in page fixes")
+        && cards.indexOf("Sign-in page fixes") < cards.indexOf("Prompt limit"), cards.join());
   check("chips: All, Active, Needs you, Drafts", byId.chips.children.map((c) => c.textContent).join("|") === "All|Active 2|Needs you 1|Drafts 2",
         byId.chips.children.map((c) => c.textContent).join("|"));
   check("the Needs you chip is amber while something waits", chipOf("Needs you").className.indexOf("has") >= 0, chipOf("Needs you").className);
@@ -140,6 +165,55 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   find(byId.list, "wcard")[0] && find(find(byId.list, "wcard")[0], "wc-reject")[0].onclick({ stopPropagation() {} }); await flush();
   const d2 = posts.filter((p) => p.url === "/api/decide").pop() || {};
   check("the cross rejects it", d2.body && d2.body.id === "p2" && d2.body.decision === "deny", JSON.stringify(d2));
+
+  // 2b. a tap answers the command whose tick the finger went down on, even if the list is rebuilt
+  // under the finger and a different command's tick is now where it was (the first one answered
+  // on the laptop, or timed out, in between). Without this the tap allowed the next command.
+  PENDING = [{ id: "pA", command: "echo first", ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 100 },
+             { id: "pB", command: "echo second", ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 100 }];
+  ctx.pollState(); ctx.pollList(); await flush();
+  let cardsNow = find(byId.list, "wcard");
+  const tickA = find(cardsNow[0], "wc-allow")[0];
+  check("two waiting commands, two ticks", cardsNow.length === 2 && find(cardsNow[0], "wc-cmd")[0].textContent === "echo first", cardsNow.length);
+  const decides = () => posts.filter((p) => p.url === "/api/decide").length;
+  const d0 = decides();
+  fingerDown(tickA);                                        // the finger goes down on the first command's tick
+  PENDING = PENDING.filter((p) => p.id !== "pA");           // ...the first command is answered elsewhere
+  ctx.pollState(); ctx.pollList(); await flush();
+  cardsNow = find(byId.list, "wcard");
+  const tickNow = find(cardsNow[0], "wc-allow")[0];         // the tick now under the finger belongs to the second command
+  check("after the rebuild the spot holds the second command's tick", cardsNow.length === 1 && find(cardsNow[0], "wc-cmd")[0].textContent === "echo second");
+  tickNow.onclick({ stopPropagation() {} }); await flush(); // the finger comes up
+  check("the tap does NOT answer the second command", decides() === d0, JSON.stringify(posts.filter((p) => p.url === "/api/decide").slice(d0)));
+  check("...and the second command is still waiting", PENDING.length === 1 && find(byId.list, "wcard").length === 1);
+  await new Promise((r) => setTimeout(r, 10));              // the press was used up by that click
+  fingerDown(tickNow);                                      // a proper press on the second command's tick
+  find(byId.list, "wcard")[0] && find(find(byId.list, "wcard")[0], "wc-allow")[0].onclick({ stopPropagation() {} }); await flush();
+  const last = posts.filter((p) => p.url === "/api/decide").pop() || {};
+  check("a press and a tap on the same command's tick still answer it", decides() === d0 + 1 && last.body && last.body.id === "pB" && last.body.decision === "allow", JSON.stringify(last));
+  // a rebuild of the SAME command under the finger (the ordinary 4-second refresh) must not lose the tap
+  PENDING = [{ id: "pC", command: "echo third", ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 90 }];
+  ctx.pollState(); ctx.pollList(); await flush();
+  const tickC1 = find(find(byId.list, "wcard")[0], "wc-allow")[0];
+  fingerDown(tickC1);
+  ctx.pollList(); await flush();                            // rebuilt, same command
+  const tickC2 = find(find(byId.list, "wcard")[0], "wc-allow")[0];
+  check("(the refresh did build a new tick)", tickC2 !== tickC1);
+  const d1 = decides();
+  tickC2.onclick({ stopPropagation() {} }); await flush();
+  check("a refresh of the same command under the finger doesn't lose the tap", decides() === d1 + 1 && (posts.filter((p) => p.url === "/api/decide").pop() || {}).body.id === "pC");
+  await new Promise((r) => setTimeout(r, 10));
+  // extra time (the away timer): more than 3 minutes left shows the number; the bar starts at 3 minutes
+  PENDING = [{ id: "pD", command: "echo away", ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 600 }];
+  ctx.pollState(); ctx.pollList(); await flush();
+  const wd = find(byId.list, "wcard")[0];
+  check("extra time: the number shows, no bar", find(wd, "wc-left")[0].textContent === "10:00" && find(wd, "wc-bar")[0].hidden === true, find(wd, "wc-left")[0].textContent);
+  now += 425000; ctx.tick();                                // 175 s left
+  check("at 3 minutes the number goes and the bar takes over", find(wd, "wc-left")[0].textContent === "" && find(wd, "wc-bar")[0].hidden === false
+        && find(wd, "wc-bar")[0].children[0].style.width === "97.2%", find(wd, "wc-bar")[0].children[0].style.width);
+  now -= 425000;
+  PENDING = [];
+  ctx.pollState(); ctx.pollList(); await flush();
 
   // 3. the Drafts filter: chats with a draft, newest draft first, violet when chosen
   chipOf("Drafts").onclick(); await flush();
@@ -192,6 +266,37 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   check("then the message names it", p.body && p.body.text === "why the old error?" && JSON.stringify(p.body.files) === JSON.stringify([".kiro-phone-uploads/2026-12-11 154230 Screenshot 1.png"]),
         JSON.stringify(p.body));
   check("sent: the chips clear", byId["attach-chips"].hidden === true && find(byId["attach-chips"], "achip").length === 0);
+
+  // 5b. a Send the Mac turns down after the picture went up: sending again doesn't upload it again
+  ctx.pollDetail(); await flush();
+  promptRefusals.push("Couldn't reach Kiro on the Mac. Is this chat open in a Kiro window?");
+  byId["attach-input"].files = [png];
+  byId["attach-input"].fire("change"); await flush();
+  byId["compose-text"].value = "second try"; byId["compose-text"].fire("input");
+  const up0 = uploads.length;
+  byId["compose-send"].onclick(); await flush(); await flush();
+  check("a Send the Mac turns down has uploaded the picture once", uploads.length === up0 + 1, String(uploads.length - up0));
+  check("...the picture and the words stay for another try", find(byId["attach-chips"], "achip").length === 1 && byId["compose-text"].value === "second try");
+  ctx.pollDetail(); await flush();
+  byId["compose-send"].onclick(); await flush(); await flush();
+  check("sending again doesn't upload the picture a second time", uploads.length === up0 + 1, String(uploads.length - up0));
+  const p5b = posts.filter((x) => x.url === "/api/prompt").pop() || {};
+  check("...and the message names the one already on the Mac", p5b.body && p5b.body.text === "second try"
+        && JSON.stringify(p5b.body.files) === JSON.stringify([".kiro-phone-uploads/2026-12-11 154230 Screenshot 1.png"]), JSON.stringify(p5b.body));
+  check("...and then the chips clear", find(byId["attach-chips"], "achip").length === 0);
+  // the Mac says the picture is gone: the next Send puts it up again
+  ctx.pollDetail(); await flush();
+  promptRefusals.push("A picture went missing on the Mac. Attach it again.");
+  byId["attach-input"].files = [png];
+  byId["attach-input"].fire("change"); await flush();
+  byId["compose-text"].value = "third try"; byId["compose-text"].fire("input");
+  const up1 = uploads.length;
+  byId["compose-send"].onclick(); await flush(); await flush();
+  ctx.pollDetail(); await flush();
+  byId["compose-send"].onclick(); await flush(); await flush();
+  check("when the Mac says a picture is gone, the next Send uploads it again", uploads.length === up1 + 2, String(uploads.length - up1));
+  ctx.pollDetail(); await flush();
+
   byId["attach-input"].files = [png, png, png, png];
   byId["attach-input"].fire("change"); await flush();
   check("three pictures at most", find(byId["attach-chips"], "achip").length === 3 && (function () { globalThis.__picks = 0; byId["attach-input"].click = function () { globalThis.__picks++; }; ctx.openPicker(); return globalThis.__picks === 0; })());

@@ -32,6 +32,14 @@ def _local_port():
 
 
 PORT = os.environ.get("KIRO_PHONE_PORT") or _local_port()
+# How long the request may wait for the server's answer. A command waits for the phone 3 minutes, or
+# until the away timer ends: 3 hours at most (server.py's AWAY_MAX). This has to be longer than that,
+# and Kiro's own limit on the hook (server.py's HOOK_LIMIT, 3 h 10 min) longer again.
+WAIT_LIMIT = 3 * 3600 + 120
+# This Mac's own server is reached directly. urllib would otherwise send even a 127.0.0.1 request
+# through a web proxy set in http_proxy or in macOS's network settings, and on a Mac whose proxy
+# doesn't exempt localhost every command would fall back to a laptop prompt.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 # Tools whose input has a "command" field that is not a shell command. Matched by
 # Kiro's exact tool name, so any other tool with a command still reaches the phone.
 NOT_SHELL = {"memory"}
@@ -89,7 +97,7 @@ def main():
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=190) as resp:
+        with _OPENER.open(req, timeout=WAIT_LIMIT) as resp:
             action = (json.load(resp) or {}).get("action", "ask")
     except Exception:
         ask("Kiro Phone: couldn't reach the helper")

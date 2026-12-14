@@ -98,9 +98,11 @@ cd ~/kiro-phone && ./setup --alerts default && kill $(lsof -tiTCP:8787 -sTCP:LIS
 ```
 
 **8. Optional: send prompts from the phone.** A message box under an open chat sends your text
-into that chat on the Mac, as if you had typed it there. It works only in chats a Kiro window has
-open, only while the chat isn't working, and only where the workspace's approvals are on, so its
-commands still come to your phone. 100 a day. First install the small Kiro extension that hands the
+into that chat on the Mac, as if you had typed it there. It works only in a workspace a Kiro window
+has open (that window opens the chat first if it isn't open), only while the chat isn't working,
+and only where the workspace's approvals are on, so its commands still come to your phone. 100 a
+day. With Prompting on, the phone can also stop a working chat, and take a chat back to one of
+your messages: press and hold the message, then Restore. First install the small Kiro extension that hands the
 message to Kiro:
 
 ```bash
@@ -143,7 +145,8 @@ sleep 30; ~/kiro-phone/approvals status    # "away address" shows https://someth
 The address stays the same while the tunnel runs, and changes when it restarts: after a Mac
 restart, a crash, or Cloudflare dropping it. With phone alerts on, a "Kiro Phone · new address"
 alert brings you each new one, and while the tunnel is up, alert taps open it. The Mac must stay
-awake with its lid open. While any workspace's approvals are on, it won't fall asleep on its own.
+awake with its lid open. While Kiro Phone runs, it won't fall asleep on its own, and when
+Cloudflare drops the tunnel, a new one starts by itself.
 
 **3. (you) Make an access key before you leave.** It lasts 48 hours, and only the Mac can make a
 new one. Run it yourself: it prints the key.

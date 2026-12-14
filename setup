@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from xml.sax.saxutils import escape
 
 APP = os.path.dirname(os.path.realpath(__file__))
 HOME = os.path.expanduser("~")
@@ -197,7 +198,9 @@ def healthy(port, wait=0.0):
     end = time.time() + wait
     while True:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
+            # direct, never through a web proxy: this is this Mac's own server
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                    f"http://127.0.0.1:{port}/healthz", timeout=2) as r:
                 if r.status == 200:
                     return True
         except Exception:
@@ -274,7 +277,9 @@ def main():
 
     # the login item
     template = open(os.path.join(APP, "remote", f"{LABEL}.plist"), encoding="utf-8").read()
-    text = template.replace("__APP__", APP)
+    # The folder's path goes into XML text, so a & or < in a folder name has to be escaped: a raw one
+    # wrote a login item launchd couldn't read, and ./setup then called it "somewhere else".
+    text = template.replace("__APP__", escape(APP))
     target = os.path.join(AGENTS, f"{LABEL}.plist")
     try:
         current = plistlib.load(open(target, "rb"))

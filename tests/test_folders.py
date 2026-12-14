@@ -202,6 +202,28 @@ try:
           and r.get("error", "").startswith("Couldn't make it."), (code, r))
     check("broken layout left as-is", open(layout).read() == "{ this is not json ")
 
+    # valid JSON in the wrong shape lists as no folders, and the file is left exactly as it was
+    for label, shape, want_folders, want_a2 in (
+            ("folders is an object", {"folders": {"not": "a list"}, "assignments": {}}, [], None),
+            ("the whole file is a list", ["x"], [], None),
+            ("assignments is a list", {"folders": [{"id": "fA1", "name": "Folder A", "project": keyA}], "assignments": ["x"]},
+             [{"id": "fA1", "name": "Folder A"}], None),
+            ("odd entries inside folders and assignments",
+             {"folders": [1, "x", {"id": ["u"], "project": keyA}, {"id": "ok", "name": 5, "project": keyA}],
+              "assignments": {SID["a1"]: ["l"], SID["a2"]: "ok", "c": 5}},
+             [{"id": "ok", "name": "Folder"}], "ok")):
+        json.dump(shape, open(layout, "w"))
+        before = open(layout).read()
+        try:
+            code, d = req("GET", "/api/chats?project=" + urllib.request.quote(keyA))
+        except Exception as e:   # the server dropped the request: it failed inside
+            code, d = 0, {"error": type(e).__name__}
+        check("the chat list still loads when the layout has " + label, code == 200 and d.get("folders") == want_folders,
+              (code, d.get("folders"), d.get("error")))
+        a2 = next((c for c in d.get("chats", []) if c["id"] == SID["a2"]), {})
+        check("and a2's folder is as that file allows (" + label + ")", code == 200 and a2.get("folderId") == want_a2, a2)
+        check("and the layout file is left as it was (" + label + ")", open(layout).read() == before)
+
     leftovers = [f for f in os.listdir(tmp) if f.startswith("tmp")]
     check("no stray temp files beside the layout", leftovers == [], leftovers)
 finally:
