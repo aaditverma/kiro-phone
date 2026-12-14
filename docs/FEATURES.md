@@ -43,6 +43,7 @@ in [TIMELINE.md](TIMELINE.md).
 | 4 | Stop a chat from the phone | Built | 13 Dec |
 | 41 | Restore a chat from the phone | Built | 13 Dec |
 | 42 | A restore on the Mac alerts "Restored", not "Finished" | Built | 13 Dec |
+| 43 | "Sent to laptop" when the phone's time runs out | Built | 14 Dec |
 | 31 | Renaming chats from the phone | Not doing | 7 Dec |
 | 32 | Allow / Reject on the alert itself | Not doing | 7 Dec |
 | 33 | ngrok for the tunnel on this Mac | Not doing | 7 Dec |
@@ -173,6 +174,19 @@ in [TIMELINE.md](TIMELINE.md).
   clock sits by the two dots and "Away until 12:24" under the home screen's name. When it ends or you stop it, a command that has had its 3 minutes asks on the
   laptop. It runs on the Mac, so it keeps going while the phone has no signal; a server restart
   ends it.
+- **43. "Sent to laptop" (14 Dec; "rose build it").** When nobody answers on the phone in time
+  (3 minutes, or the end of the away timer), or approvals go off while a command waits, the
+  command asks on the laptop. The chat then moves to its own rose (`#F778BA`) section, "On the
+  laptop", right after Needs you, and its card says "Sent to laptop · approve it at the Mac" with
+  a laptop icon. Needs you doesn't count it (the phone can't answer it); Active does, and the
+  summary under the workspace's name starts with "1 on the laptop". Inside the chat the line under
+  the title says the same, and a rose row shows the command and why it went ("No answer from the
+  phone in 3 minutes."). Once it's answered at the Mac the row turns grey, "answered at the Mac",
+  and the chat goes back to Working. If the chat is open on the phone when its command goes, a
+  rose note says "Sent to laptop. Approve it at the Mac." Only Kiro Phone's own laptop prompts
+  count; Kiro's other laptop prompts look as before. After a server restart the row still shows,
+  without the command. Renders: `backup/mocks/sent-to-laptop.svg` and
+  `backup/mocks/sent-to-laptop-colours.svg`.
 
 **Folders**
 - **17. Move a chat to another folder (7 Dec).** Press and hold a chat, pick a folder; Undo puts it
@@ -187,7 +201,8 @@ in [TIMELINE.md](TIMELINE.md).
   Only in a workspace a Kiro window has open (since 13 Dec that window opens the chat first if it
   isn't open), while the chat isn't working and its approvals are on.
 - **4. Stop a chat (13 Dec; you asked 12 Dec: "being able to cancel and restore from phone would
-  be quite perfect").** A stop button on a Working chat's card, and in the chat the round button
+  be quite perfect").** A stop button on a Working chat's card (since 14 Dec its square is about
+  10 px in the 28 px circle, was 4 px: "the square gotta be bigger"), and in the chat the round button
   turns into a grey stop while Kiro works (holding it still adds pictures). One tap stops it, like
   the laptop's Stop, and the chat then shows "Stopped". It needs Prompting on and the bridge from
   13 Dec in the Kiro window that has the chat open. The 11 Dec ideas for stopping everything at

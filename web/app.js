@@ -24,6 +24,7 @@ var shownId = null;
 var lastPendingKey = "";
 var moveChat = null;   // the chat whose "move to folder" sheet is open
 var toastTimer = null;
+var decidedIds = {};   // commands answered from this phone (so their leaving isn't "sent to laptop")
 
 var promptOnKeys = [];    // projects whose Prompting switch is on
 var promptableKeys = [];  // projects enabled for prompting on the Mac (not lapsed)
@@ -90,8 +91,13 @@ function text(tag, cls, s) {
 function cap(s) { s = String(s || ""); return s.charAt(0).toUpperCase() + s.slice(1); }
 function oneLine(s, n) { s = String(s || "").replace(/\s+/g, " ").trim(); return n && s.length > n ? s.slice(0, n) : s; }
 function shortAgo(s) { s = String(s || ""); return s === "just now" ? "now" : s.replace(/ ago$/, ""); }
-// The start of this chat's draft: kept on the Mac, or (an older server) on this phone only.
-function draftOf(c) { return c.draft || (!draftsOnMac && drafts[c.id] && drafts[c.id].trim() ? oneLine(drafts[c.id], 80) : null) || null; }
+// The start of this chat's draft: kept on the Mac, or (an older server) on this phone only. Pictures waiting
+// to go with no words yet count too ("1 picture"): they live in this page, so only this phone knows of them.
+function picsOf(id) {
+  var list = (id === openId) ? attachments : (attachmentsBy[id] || []);
+  return list.length ? list.length + (list.length === 1 ? " picture" : " pictures") : null;
+}
+function draftOf(c) { return c.draft || (!draftsOnMac && drafts[c.id] && drafts[c.id].trim() ? oneLine(drafts[c.id], 80) : null) || picsOf(c.id) || null; }
 
 // A chat's one status line: amber needs you, blue working, green New reply (until you open it
 // on the phone), violet draft, grey otherwise. A draft on a chat whose line says something else
@@ -100,6 +106,7 @@ function statusLine(c) {
   var lead = null, rest = "", cls = "idle";
   var d = draftOf(c);
   if (c.state === "waiting") { cls = "waiting"; lead = c.waiting ? cap(c.waiting) : "Approve a command"; }
+  else if (c.state === "laptop") { cls = "laptop"; lead = "Sent to laptop"; rest = " \u00B7 approve it at the Mac"; }
   else if (c.state === "working") { cls = "working"; lead = c.activity ? cap(c.activity) : "Working"; }
   else if (c.newReply) { cls = "newreply"; lead = "New reply"; rest = c.preview ? " \u00B7 " + c.preview : ""; }
   else if (d) { cls = "draft"; lead = "Draft:"; rest = " " + d; }
@@ -116,7 +123,7 @@ function statusLine(c) {
 }
 
 function makeCard(c) {
-  var card = text("button", "card" + (c.state === "waiting" ? " waiting" : ""));
+  var card = text("button", "card" + (c.state === "waiting" ? " waiting" : (c.state === "laptop" ? " laptop" : "")));
   attachLongPress(card, c);
   var top = text("div", "card-top");
   top.appendChild(text("span", "title", c.title));
@@ -333,6 +340,7 @@ function waitCard(p) {
 }
 
 function decideFromList(p, decision, a, r) {
+  decidedIds[p.id] = true;
   a.disabled = r.disabled = true;
   post("/api/decide", { id: p.id, decision: decision }).then(function (res) {
     pending = pending.filter(function (x) { return x.id !== p.id; });
@@ -559,7 +567,8 @@ function doMove(c, folderId, folderName) {
   });
 }
 
-function showToast(msg, undoFn) {
+function showToast(msg, undoFn, kind) {
+  el("toast").className = "toast" + (kind ? " " + kind : "");   // "laptop": a rose laptop icon before the words
   el("toast-msg").textContent = msg;
   var u = el("toast-undo");
   u.hidden = !undoFn;
@@ -735,6 +744,7 @@ function messageBody(it) {
 
 function groupState(chats) {
   if (chats.some(function (c) { return c.state === "waiting"; })) return "waiting";
+  if (chats.some(function (c) { return c.state === "laptop"; })) return "laptop";
   if (chats.some(function (c) { return c.state === "working"; })) return "working";
   if (chats.some(function (c) { return c.newReply; })) return "newreply";
   return "";
@@ -783,7 +793,7 @@ function needsItems(chats) {
 }
 
 function renderChips(chats) {
-  var active = chats.filter(function (c) { return c.state === "working" || c.state === "waiting"; }).length;
+  var active = chats.filter(isActive).length;
   var n = needsItems(chats);
   var box = el("chips");
   box.innerHTML = "";
@@ -792,6 +802,9 @@ function renderChips(chats) {
   box.appendChild(chip("needs", "Needs you", n.cmds.length + n.others.length, "needs"));
   box.appendChild(chip("drafts", "Drafts", chats.filter(function (c) { return !!draftOf(c); }).length, "drafts"));
 }
+
+// Mid-turn: working, waiting on you here, or stuck on a command that went to the laptop.
+function isActive(c) { return c.state === "working" || c.state === "waiting" || c.state === "laptop"; }
 
 // The top of the home screen: the workspace, what needs you, and a short summary.
 function renderHero(chats) {
@@ -809,8 +822,16 @@ function renderHero(chats) {
   if (working) parts.push(working + " working");
   if (fresh) parts.push(fresh + (fresh === 1 ? " new reply" : " new replies"));
   if (dr) parts.push(dr + (dr === 1 ? " draft" : " drafts"));
-  if (!parts.length) parts.push(c || o ? chats.length + (chats.length === 1 ? " chat" : " chats") : "Nothing needs you");
-  el("hero-sum").textContent = parts.join(" \u00B7 ");
+  var onLaptop = chats.filter(function (x) { return x.state === "laptop"; }).length;
+  if (!parts.length && !onLaptop) parts.push(c || o ? chats.length + (chats.length === 1 ? " chat" : " chats") : "Nothing needs you");
+  var sum = el("hero-sum");
+  if (onLaptop) {   // first, in rose
+    sum.textContent = "";
+    sum.appendChild(text("span", "hs-laptop", onLaptop + " on the laptop"));
+    if (parts.length) sum.appendChild(document.createTextNode(" \u00B7 " + parts.join(" \u00B7 ")));
+  } else {
+    sum.textContent = parts.join(" \u00B7 ");
+  }
   // the small name in the header (shown once the big one scrolls away) carries the same news
   if (openId === null) {
     el("sub").className = "sub" + (needs.hidden ? "" : " waiting");
@@ -851,6 +872,12 @@ function renderHome(data) {
     n.cmds.forEach(function (p) { frag.appendChild(waitCard(p)); });
     n.others.forEach(function (c) { frag.appendChild(makeCard(c)); });
     chats.forEach(function (c) { if (n.withCmd[c.id] || c.state === "waiting") used[c.id] = true; });
+  }
+  // commands that went to the laptop: you approve them at the Mac, so they're not under Needs you
+  var onLaptop = chats.filter(function (c) { return !used[c.id] && c.state === "laptop"; });
+  if (onLaptop.length) {
+    frag.appendChild(secHead("On the laptop", "laptop"));
+    onLaptop.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
   }
   // a chat that just answered, until you open it on the phone: right under Needs you, so it isn't down in a folder
   var fresh = chats.filter(function (c) { return !used[c.id] && c.state !== "working" && c.newReply; });
@@ -903,14 +930,16 @@ function renderList(data) {
     el("list").appendChild(text("div", "empty", "No chats for this project yet."));
     return;
   }
-  var rank = { waiting: 0, working: 1, idle: 2 };
+  // waiting is rank 0, so a plain "|| 9" would send it to the end
+  var rank = { waiting: 0, laptop: 1, working: 2, idle: 3 };
+  var rankOf = function (c) { return c.state in rank ? rank[c.state] : 9; };
   if (filter === "active") {
-    renderFlat(chats.filter(function (c) { return c.state === "working" || c.state === "waiting"; })
-      .sort(function (a, b) { return (rank[a.state] || 9) - (rank[b.state] || 9); }), "Nothing is working or waiting right now.");
+    renderFlat(chats.filter(isActive)
+      .sort(function (a, b) { return rankOf(a) - rankOf(b); }), "Nothing is working or waiting right now.");
   } else if (filter === "needs") renderNeeds(chats);
   else if (filter === "drafts") {
     renderFlat(chats.filter(function (c) { return !!draftOf(c); })
-      .sort(function (a, b) { return (b.draftAt || 0) - (a.draftAt || 0); }), "No drafts right now.");
+      .sort(function (a, b) { return Math.max(b.draftAt || 0, picsAt[b.id] || 0) - Math.max(a.draftAt || 0, picsAt[a.id] || 0); }), "No drafts right now.");
   } else renderHome(data);
 }
 
@@ -941,6 +970,7 @@ function detailStatus(d) {
   var mine = pendingFor(d.id).length;
   if (mine) return { cls: "waiting", text: mine > 1 ? mine + " commands to approve" : "Approve a command" };
   if (d.state === "working") return { cls: "working", text: d.activity ? cap(d.activity) : "Working" };
+  if (d.state === "laptop") return { cls: "laptop", text: "Sent to laptop \u00B7 approve it at the Mac" };
   if (d.state === "waiting") return { cls: "waiting", text: cap(d.waiting || "approve a command") };
   if (d.stopped) return { cls: "", text: agoLabel("Stopped", d.ago) };
   return { cls: "", text: finishedAgo(d.ago) };
@@ -1029,6 +1059,7 @@ function clearAttachments() { attachments.forEach(dropUrl); attachments = []; re
 // Pictures waiting to go belong to a chat: leaving it puts them aside, opening it brings them back
 // (kept in this page's memory, so a full reload of the page still empties them).
 var attachmentsBy = {};
+var picsAt = {};   // when each chat's pictures were added, for the Drafts list's newest-first order
 function stashAttachments(id) {
   if (id !== null) { if (attachments.length) attachmentsBy[id] = attachments; else delete attachmentsBy[id]; }
   attachments = [];
@@ -1046,6 +1077,7 @@ function growBox() {
   t.style.height = "auto";
   if (!t.scrollHeight) return;   // hidden: sized again when it shows
   t.style.height = (t.scrollHeight + t.offsetHeight - t.clientHeight) + "px";
+  if (t.classList) t.classList.toggle("tall", t.scrollHeight > t.clientHeight + 4 || t.offsetHeight > 60);
   syncComposerHeight();
 }
 
@@ -1068,6 +1100,7 @@ function addAttachments(files) {
     try { url = window.URL && window.URL.createObjectURL ? window.URL.createObjectURL(f) : null; } catch (e) {}
     var a = { file: f, name: f.name || "screenshot", size: f.size || 0, url: url };
     attachments.push(a);
+    if (openId !== null) picsAt[openId] = Date.now() / 1000;
     // A copy in the page straight away, so sending doesn't need the phone to read the file again later
     // (a screenshot still being saved, or the picker's access lapsing, makes that fail before anything
     // reaches the Mac). A picture that can't be read even now comes off with a note.
@@ -1182,7 +1215,20 @@ function splitAttached(s) {
 
 function isApproval(it) { return it.who === "act" && /^asked to approve /.test(it.text || ""); }
 
+// A command the gate handed to the laptop: rose while it waits there, grey once it's answered.
+function laptopEl(it) {
+  var m = text("div", "msg laptop" + (it.done ? " done" : ""));
+  var head = text("div", "ml-head");
+  head.appendChild(text("span", "ml-title", it.done ? "Sent to laptop \u00B7 " + it.done : "Sent to laptop"));
+  head.appendChild(text("span", "ml-when", it.ago || ""));
+  m.appendChild(head);
+  if (it.text) m.appendChild(text("div", "ml-cmd mono", it.text));
+  if (!it.done && it.note) m.appendChild(text("div", "ml-note", it.note));
+  return m;
+}
+
 function messageEl(it) {
+  if (it.who === "laptop") return laptopEl(it);
   var m = text("div", "msg " + it.who + (it.who === "you" && it.phone ? " sent-phone" : ""));
   if (it.who === "you" || it.who === "kiro") {
     // who spoke: a star for Kiro, a dot for you (blue when it came from the phone), the name in bold
@@ -1901,11 +1947,25 @@ function renderSheet() {
   }
 }
 
+// The open chat's command left the phone without an answer from here: its time ran out (or
+// approvals went off), so the gate handed it to the laptop. Say so as the sheet slides away.
+function noteSentToLaptop(before) {
+  if (openId === null) return;
+  var still = {};
+  pending.forEach(function (p) { still[p.id] = true; });
+  var gone = before.filter(function (b) {
+    return !still[b.p.id] && !decidedIds[b.p.id] && ((b.left != null && b.left <= 6) || !isOn(b.p.project));
+  });
+  if (gone.length) showToast("Sent to laptop. Approve it at the Mac.", null, "laptop");
+}
+
 function applyState(st, fromList) {
   var was = onKeys.slice().sort().join(",");
+  var before = (openId ? pendingFor(openId) : []).map(function (p) { return { p: p, left: secsLeft(p) }; });
   onKeys = (st && st.on) || [];
   pending = (st && st.pending) || [];
   pendingAt = Date.now();
+  if (before.length) noteSentToLaptop(before);
   promptOnKeys = (st && st.promptOn) || [];
   promptableKeys = (st && st.promptable) || [];
   promptLeftToday = (st && typeof st.promptLeft === "number") ? st.promptLeft : null;
@@ -1928,6 +1988,7 @@ function decidePending(decision) {
   if (!shownId) return;
   if (pressedElsewhere(shownId)) return;   // the finger went down on another command's button: not this one
   var id = shownId;
+  decidedIds[id] = true;   // answered here: its leaving the sheet isn't "sent to laptop"
   el("allow").disabled = el("reject").disabled = true;
   post("/api/decide", { id: id, decision: decision }).then(function () {
     pending = pending.filter(function (p) { return p.id !== id; });

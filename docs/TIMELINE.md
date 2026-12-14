@@ -269,6 +269,16 @@ they were noted. "Now → next" at the bottom is where things stand.
   - A chat restored on the laptop looks the same on the phone, and an alert says it was restored.
   - A message for a chat that no Kiro window has open: a window on that chat's own folder opens it
     first, then sends the message.
+### Phase 26: "Sent to laptop" (14 Dec)
+- **Why:** when nobody answered on the phone in 3 minutes, the command asked on the laptop, but
+  the phone only showed Kiro's amber prompt title, so it looked like something the phone could
+  still answer.
+- **Built:**
+  - The chat moves to its own rose section, "On the laptop", after Needs you, with "Sent to
+    laptop · approve it at the Mac". Needs you no longer counts it.
+  - Inside the chat, a row shows the command that went to the Mac and why, and turns grey once
+    it's answered there.
+  - If the chat is open on the phone when its command goes, a note says so.
 
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making

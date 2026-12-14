@@ -219,6 +219,13 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   chipOf("Drafts").onclick(); await flush();
   check("Drafts: only the chats with a draft, newest first", find(byId.list, "card").map((c) => c.children[0].children[0].textContent).join() === "Phone alerts,Older draft",
         find(byId.list, "card").map((c) => c.children[0].children[0].textContent).join());
+  // pictures waiting to go, with no words: the chat still counts as a draft
+  ctx.attachmentsBy["i1"] = [{ name: "a.png", size: 1, url: null }];
+  ctx.renderList(ctx.lastData); await flush();
+  check("a chat with only pictures waiting counts as a draft", find(byId.list, "card").some((c) => c.children[0].children[0].textContent === "Install Tailscale"),
+        find(byId.list, "card").map((c) => c.children[0].children[0].textContent).join());
+  delete ctx.attachmentsBy["i1"];
+  ctx.renderList(ctx.lastData); await flush();
   check("Drafts chip is selected (violet in the CSS)", chipOf("Drafts").className.indexOf("drafts") >= 0 && chipOf("Drafts").className.indexOf("sel") >= 0,
         chipOf("Drafts").className);
   chipOf("All").onclick(); await flush();

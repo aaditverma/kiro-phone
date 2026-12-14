@@ -572,8 +572,20 @@ def _chat_row(line):
     return row, (p if isinstance(p, dict) else {}), (ts if isinstance(ts, str) and ts else None)
 
 
+# A laptop prompt the gate asked for ("Kiro Phone: no decision from the phone" and the like):
+# the command went to the laptop because nobody answered on the phone in time (or approvals went
+# off while it waited). The phone shows these as "Sent to laptop", in a section of their own.
+GATE_ASK_PREFIX = "Kiro Phone:"
+
+
+def is_gate_ask(payload):
+    return (payload.get("interactionType") == "tool_approval"
+            and str(payload.get("question") or "").startswith(GATE_ASK_PREFIX))
+
+
 def summarise_all(lines):
     pending = {}
+    laptop = {}   # toolCallId -> when: laptop prompts the gate asked for, not yet answered
     last_say = None
     last_user = None
     current_activity = None
@@ -595,6 +607,7 @@ def summarise_all(lines):
         elif t == "turn_end":
             in_turn = False
             pending.clear()
+            laptop.clear()
             current_activity = None
             last_stop = p.get("stopReason") or "end_turn"
             if last_stop == "end_turn":
@@ -603,15 +616,20 @@ def summarise_all(lines):
             last_user = mask(p.get("content"), 160)
         elif t == "assistant" and p.get("operationType") == "Say":
             last_say = mask(p.get("content"), 160)
+        elif t == "pending_interaction" and is_gate_ask(p):
+            laptop[p.get("toolCallId")] = ts
         elif t == "pending_interaction" and p.get("interactionType") in ("tool_approval", "user_input"):
             pending[p.get("toolCallId")] = approval_label(p)
         elif t == "interaction_resolved":
             pending.pop(p.get("toolCallId"), None)
+            laptop.pop(p.get("toolCallId"), None)
         elif t == "tool_call":
             current_activity = activity_label(p)
     label = next(iter(pending.values()), None) if pending else None
     if label:
         state = "waiting"
+    elif laptop:
+        state, label = "laptop", "Sent to laptop"
     elif in_turn:
         state = "working"
     else:
@@ -1131,6 +1149,8 @@ def chat_list(assigns=None, key=None):
         if n:  # a command from this chat is waiting on the phone -> needs you
             state = "waiting"
             label = (str(n) + " commands to approve") if n > 1 else "approve a command"
+        elif state == "laptop":
+            pass   # mid-turn, but stuck on a laptop prompt the gate asked for: "Sent to laptop"
         elif c.get("status") == "in_progress":
             # Kiro's own mid-turn flag is the reliable "active" signal; the log tail
             # can miss the turn's start in a very large messages.jsonl.
@@ -1342,8 +1362,11 @@ def chat_detail(chat_id):
     except OSError:
         mtime = 0.0
     sent = sent_times(target["id"])   # when prompts from the phone went into this chat
+    with STATE.lock:
+        lapsed_n = STATE.lapsed_n
+    cache_key = (mtime, len(sent), lapsed_n)
     cached = _detail_cache.get(chat_id)
-    if cached and cached[0] == (mtime, len(sent)):
+    if cached and cached[0] == cache_key:
         return cached[1]
     lines = all_lines(target["messages"])
     summ = summarise_all(lines)
@@ -1352,6 +1375,8 @@ def chat_detail(chat_id):
     si = 0
     linked = []         # every render this chat's messages link, for the count on the phone's button
     chat_ids = None     # the chats the phone can see, looked up once, only if a message links a render
+    open_laptop = {}    # toolCallId -> its "Sent to laptop" row, until it's answered
+    used_lapses = set()
     for line in lines:
         r = _chat_row(line)
         if r is None:
@@ -1380,8 +1405,22 @@ def chat_detail(chat_id):
                 linked.extend(r[0] for r in refs if r[0] not in linked)
         elif t == "tool_call":
             item = {"who": "act", "text": activity_label(p)}
+        elif t == "pending_interaction" and is_gate_ask(p):
+            # "Sent to laptop": the command the gate handed over, why, and (later) that it was answered
+            when = parse_ts(ts)
+            rec = lapse_for(target["id"], when.timestamp(), used_lapses) if when else None
+            item = {"who": "laptop", "text": mask(rec["command"], 300) if rec else "", "note": laptop_note(rec)}
+            open_laptop[p.get("toolCallId")] = item
         elif t == "pending_interaction" and p.get("interactionType") in ("tool_approval", "user_input"):
             item = {"who": "act", "text": "asked to approve " + approval_label(p)}
+        elif t == "interaction_resolved":
+            done = open_laptop.pop(p.get("toolCallId"), None)
+            if done is not None:
+                done["done"] = "answered at the Mac"
+        elif t == "turn_end":
+            for done in open_laptop.values():
+                done["done"] = "no longer waiting"
+            open_laptop.clear()
         if item:
             item["id"] = row.get("id") or (str(len(timeline)) + t)
             item["ago"] = ago(parse_ts(ts)) if ts else ""
@@ -1404,7 +1443,7 @@ def chat_detail(chat_id):
         "rendersCount": len(chat_renders(target["id"], linked)),   # the picture button in its top bar
         **control_state(target),   # canStop (while working), canRestore (hold a message to restore)
     }
-    _detail_cache[chat_id] = ((mtime, len(sent)), detail)
+    _detail_cache[chat_id] = (cache_key, detail)
     return detail
 
 
@@ -1433,6 +1472,10 @@ class _State:
         self.pending = {}       # id -> {command, session_id, project, created, event, decision}
         self.created_dirs = set()   # rules folders this server had to create (removed when off)
         self.recent_off = {}    # key -> when its approvals were last switched off
+        # chat id -> the commands this server handed to the laptop ("Sent to laptop" rows), newest
+        # last; kept in memory only, so after a restart the row shows without its command
+        self.lapsed = {}
+        self.lapsed_n = 0
         self.away_until = 0.0   # the away timer's end (epoch seconds); in the past = off. A restart ends it.
         self.caffeinate = None  # the keep-awake process, running as long as the server runs
         # prompting from the phone
@@ -2401,6 +2444,8 @@ def hook_wait(command, session_id, cwd="", desc="", gone=None):
             if c is None and not (cwd or "").strip():
                 return "ask"       # no chat and no folder: can't tell, so the laptop asks
             if any(time.time() - STATE.recent_off.get(k, 0) < RECENT_OFF_SECS for k in keys):
+                if c is not None:
+                    record_lapse(c["id"], command, time.time(), "off")
                 return "ask"       # just switched off: the laptop asks
             return "pass"          # its workspace's approvals are off: Kiro's normal rules
         key = hit[0]
@@ -2413,9 +2458,13 @@ def hook_wait(command, session_id, cwd="", desc="", gone=None):
                 if enabled_path(key) is None:   # lapsed a moment ago
                     _turn_off_locked(key)
                     _keep_awake()
+                    if c is not None:
+                        record_lapse(c["id"], command, time.time(), "off")
                     return "ask"
                 _apply_allow_all_locked(key, STATE.arming[key])
         if len(command) > APPROVAL_TEXT_MAX:
+            if c is not None:
+                record_lapse(c["id"], command, time.time(), "long")
             return "ask"   # too long to show whole: never a ✓ on a command you can't read, so the laptop asks
         STATE.pending[pid] = {"command": command, "session_id": session_id, "project": key,
                               "created": time.time(), "event": ev, "decision": None,
@@ -2437,7 +2486,53 @@ def hook_wait(command, session_id, cwd="", desc="", gone=None):
         p = STATE.pending.pop(pid, None)
     if left_alone and not (p and p.get("decision")):
         return "gone"
-    return (p and p.get("decision")) or "ask"
+    result = (p and p.get("decision")) or "ask"
+    if result == "ask" and c is not None:
+        # no answer in time; or approvals went off while it waited (that empties `pending` itself)
+        record_lapse(c["id"], command, created, "timeout" if (p is not None and not p.get("decision")) else "off")
+    return result
+
+
+def record_lapse(chat_id, command, created, why):
+    """Remember a command the gate is about to hand to the laptop, for its "Sent to laptop" row:
+    why is "timeout" (no answer in time), "off" (approvals went off) or "long" (too long to show)."""
+    now = time.time()
+    with STATE.lock:
+        lst = STATE.lapsed.setdefault(chat_id, [])
+        lst.append({"command": command, "at": now, "waited": max(0.0, now - created), "why": why})
+        del lst[:-20]
+        STATE.lapsed_n += 1
+
+
+def lapse_for(chat_id, when, used):
+    """The handed-over command a laptop prompt Kiro wrote at `when` belongs to (Kiro writes the
+    prompt a moment after the gate gives up), or None. Each one goes to one row only (`used`)."""
+    with STATE.lock:
+        lst = list(STATE.lapsed.get(chat_id) or [])
+    best = None
+    for r in lst:
+        d = when - r["at"]
+        if r["at"] not in used and -5 <= d <= 120 and (best is None or abs(d) < abs(best[0])):
+            best = (d, r)
+    if best:
+        used.add(best[1]["at"])
+    return best[1] if best else None
+
+
+def laptop_note(rec):
+    if rec is None:
+        return "No answer from the phone in time. Approve it at the Mac."
+    if rec["why"] == "off":
+        return "Approvals went off while it waited. Approve it at the Mac."
+    if rec["why"] == "long":
+        return "Too long to show on the phone. Approve it at the Mac."
+    w = rec["waited"]
+    if w >= 90:
+        m = int(round(w / 60))
+        span = f"{m} minute{'s' if m != 1 else ''}"
+    else:
+        span = f"{int(round(w))} seconds"
+    return f"No answer from the phone in {span}. Approve it at the Mac."
 
 
 def _norm_sid(s):
