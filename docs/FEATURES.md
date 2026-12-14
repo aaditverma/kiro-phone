@@ -9,7 +9,6 @@ in [TIMELINE.md](TIMELINE.md).
 | 1 | Accept or reject Kiro's file reviews from the phone | Next | 10 Dec |
 | 2 | PDFs and other documents with a message | Next | 11 Dec |
 | 3 | Every approval on the phone, not just commands | Needs your decision | 7 Dec |
-| 4 | A way to stop things from the phone | Tabled | 11 Dec |
 | 5 | A licence for the code | Tabled | 11 Dec |
 | 6 | New chats from the phone | Later | 11 Dec |
 | 37 | The chips slide up into the header as you scroll | Later | 11 Dec |
@@ -41,7 +40,9 @@ in [TIMELINE.md](TIMELINE.md).
 | 36 | Home header: two dots, the chips stay at the top | Built | 11 Dec |
 | 38 | Pictures and write-ups from a chat, opened on the phone | Built | 11 Dec |
 | 39 | An away timer: approvals wait for you until it ends | Built | 12 Dec |
-| 41 | Stop or restore a chat from the phone | Built | 13 Dec |
+| 4 | Stop a chat from the phone | Built | 13 Dec |
+| 41 | Restore a chat from the phone | Built | 13 Dec |
+| 42 | A restore on the Mac alerts "Restored", not "Finished" | Built | 13 Dec |
 | 31 | Renaming chats from the phone | Not doing | 7 Dec |
 | 32 | Allow / Reject on the alert itself | Not doing | 7 Dec |
 | 33 | ngrok for the tunnel on this Mac | Not doing | 7 Dec |
@@ -77,20 +78,6 @@ in [TIMELINE.md](TIMELINE.md).
 - **To go ahead:** reply with your picks, for example "A, keep", and "build it".
 
 ## Tabled
-
-### 4. A way to stop things from the phone (11 Dec)
-- **You asked:** "should we also have a kill server option?", then "I'll come back to this table
-  it".
-- **Why not a plain kill switch:** the Mac starts the server again within about 10 seconds, which
-  only switches approvals off. It doesn't stop the chats. If the server stayed down, the phone
-  couldn't reach the Mac or bring it back.
-- **Options for when you come back to it:**
-  - a (recommended): stop one chat by blocking every step it tries, commands and file changes,
-    until you unblock it. A step already running finishes first.
-  - b: hand everything back to the laptop: every workspace's approvals off in one tap, as
-    Disconnect did before 7 Dec. This is also the logout choice parked on 7 Dec.
-  - c: cut off access from other networks until you're back at the Mac. Home Wi-Fi keeps working.
-- Stopping one chat is built since 13 Dec (41). These options are for stopping everything at once.
 
 ### 5. A licence for the code (11 Dec)
 - The repo has none, and the Session Folders add-on says UNLICENSED. You said: "well look at
@@ -199,11 +186,20 @@ in [TIMELINE.md](TIMELINE.md).
   chat, with a Prompting switch per workspace, enabled on the Mac with `prompting enable <name>`.
   Only in a workspace a Kiro window has open (since 13 Dec that window opens the chat first if it
   isn't open), while the chat isn't working and its approvals are on.
-- **41. Stop or restore a chat (13 Dec).** A Stop button on a working chat's card, and in the chat,
-  where the round button turns into Stop while Kiro works. Press and hold one of your messages for
-  Copy and Restore: Restore takes the chat back to that message, as Restore does on the laptop, and
-  stops the turn first if Kiro is working. Both need Prompting on and the bridge from 13 Dec. A
-  chat restored on the laptop looks the same on the phone, and an alert says so.
+- **4. Stop a chat (13 Dec; you asked 12 Dec: "being able to cancel and restore from phone would
+  be quite perfect").** A stop button on a Working chat's card, and in the chat the round button
+  turns into a grey stop while Kiro works (holding it still adds pictures). One tap stops it, like
+  the laptop's Stop, and the chat then shows "Stopped". It needs Prompting on and the bridge from
+  13 Dec in the Kiro window that has the chat open. The 11 Dec ideas for stopping everything at
+  once (block every step of a chat, every approval off in one tap, cut off other networks) aren't
+  built.
+- **41. Restore a chat (13 Dec).** Press and hold one of your messages for Copy and Restore.
+  Restore takes the chat back to before that message, as Restore does on the laptop ("Stop and
+  restore?" while Kiro works). A Kiro window that already shows the chat only shows the restore
+  properly after you quit and reopen Kiro (Cmd+Q), which you were okay with. Same needs as 4.
+- **42. A restore on the Mac alerts "Restored" (13 Dec).** "Restored on your Mac." instead of
+  "Finished", nothing for a restore made from the phone, and a restore never counts as a new
+  reply. A chat restored on the laptop looks the same on the phone.
 - **21. Drafts kept on the Mac (11 Dec).** What you type waits on the Mac until you send it, and a
   Drafts filter lists the chats that have one.
 - **22. Screenshots with a message (11 Dec; steadier 12 Dec).** Up to 3 PNG, JPG or WebP files,
