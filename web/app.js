@@ -108,6 +108,7 @@ function statusLine(c) {
   if (c.state === "waiting") { cls = "waiting"; lead = c.waiting ? cap(c.waiting) : "Approve a command"; }
   else if (c.state === "laptop") { cls = "laptop"; lead = "Sent to laptop"; rest = " \u00B7 approve it at the Mac"; }
   else if (c.state === "working") { cls = "working"; lead = c.activity ? cap(c.activity) : "Working"; }
+  else if (c.interrupted) { cls = "interrupted"; lead = "Interrupted"; rest = c.preview ? " \u00B7 " + c.preview : ""; }
   else if (c.newReply) { cls = "newreply"; lead = "New reply"; rest = c.preview ? " \u00B7 " + c.preview : ""; }
   else if (d) { cls = "draft"; lead = "Draft:"; rest = " " + d; }
   else if (c.stopped) { cls = "stopped"; lead = "Stopped"; rest = c.preview ? " \u00B7 " + c.preview : ""; }
@@ -823,11 +824,15 @@ function renderHero(chats) {
   if (fresh) parts.push(fresh + (fresh === 1 ? " new reply" : " new replies"));
   if (dr) parts.push(dr + (dr === 1 ? " draft" : " drafts"));
   var onLaptop = chats.filter(function (x) { return x.state === "laptop"; }).length;
-  if (!parts.length && !onLaptop) parts.push(c || o ? chats.length + (chats.length === 1 ? " chat" : " chats") : "Nothing needs you");
+  var cut = chats.filter(function (x) { return x.state === "idle" && x.interrupted; }).length;
+  if (!parts.length && !onLaptop && !cut) parts.push(c || o ? chats.length + (chats.length === 1 ? " chat" : " chats") : "Nothing needs you");
   var sum = el("hero-sum");
-  if (onLaptop) {   // first, in rose
+  var lead = [];   // first, in their colours: on the laptop (rose), interrupted (red)
+  if (onLaptop) lead.push(["hs-laptop", onLaptop + " on the laptop"]);
+  if (cut) lead.push(["hs-interrupted", cut + " interrupted"]);
+  if (lead.length) {
     sum.textContent = "";
-    sum.appendChild(text("span", "hs-laptop", onLaptop + " on the laptop"));
+    lead.forEach(function (l, i) { if (i) sum.appendChild(document.createTextNode(" \u00B7 ")); sum.appendChild(text("span", l[0], l[1])); });
     if (parts.length) sum.appendChild(document.createTextNode(" \u00B7 " + parts.join(" \u00B7 ")));
   } else {
     sum.textContent = parts.join(" \u00B7 ");
@@ -878,6 +883,12 @@ function renderHome(data) {
   if (onLaptop.length) {
     frag.appendChild(secHead("On the laptop", "laptop"));
     onLaptop.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
+  }
+  // a chat Kiro gave up on mid-turn (its red dot on the laptop), until you open it on the phone or it runs again
+  var cut = chats.filter(function (c) { return !used[c.id] && c.state !== "working" && c.interrupted; });
+  if (cut.length) {
+    frag.appendChild(secHead("Interrupted", "interrupted"));
+    cut.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
   }
   // a chat that just answered, until you open it on the phone: right under Needs you, so it isn't down in a folder
   var fresh = chats.filter(function (c) { return !used[c.id] && c.state !== "working" && c.newReply; });
@@ -972,6 +983,7 @@ function detailStatus(d) {
   if (d.state === "working") return { cls: "working", text: d.activity ? cap(d.activity) : "Working" };
   if (d.state === "laptop") return { cls: "laptop", text: "Sent to laptop \u00B7 approve it at the Mac" };
   if (d.state === "waiting") return { cls: "waiting", text: cap(d.waiting || "approve a command") };
+  if (d.interrupted) return { cls: "interrupted", text: agoLabel("Interrupted", d.ago) };
   if (d.stopped) return { cls: "", text: agoLabel("Stopped", d.ago) };
   return { cls: "", text: finishedAgo(d.ago) };
 }
@@ -1576,7 +1588,8 @@ function renderDetail(d) {
   var items = d.timeline || [];
   var last = items.length ? items[items.length - 1] : null;
   var phones = items.filter(function (it) { return it.phone; }).length;
-  var sig = d.id + "|" + items.length + "|" + (last ? last.id + last.who + last.text.length : "") + "|" + phones + "|" + d.state;
+  var sig = d.id + "|" + items.length + "|" + (last ? last.id + last.who + last.text.length : "") + "|" + phones + "|" + d.state
+    + "|" + (d.interrupted ? 1 : 0) + "|" + (lastSend && lastSend.can ? 1 : 0);
   if (!firstForChat && sig === renderDetail.sig) return;
 
   var atBottom = (window.innerHeight + window.scrollY) >= (document.body.scrollHeight - 140);
@@ -1594,6 +1607,7 @@ function renderDetail(d) {
     tl.appendChild(messageEl(items[i]));
     i++;
   }
+  if (d.interrupted) tl.appendChild(interruptedNote(d));
   renderDetail.curId = d.id;
   renderDetail.sig = sig;
   if (selMsg) reselect();   // the timeline was rebuilt: put the blue ring back on the held message
@@ -1601,6 +1615,26 @@ function renderDetail(d) {
   else window.scrollTo(0, prevY);
 }
 
+// Kiro gave up on this chat's last turn (its red dot on the laptop). Continue sends "continue", what you'd
+// type on the laptop (one prompt); it shows only where the message box can send.
+function interruptedNote(d) {
+  var box = text("div", "int-note");
+  var t = text("div", "int-text");
+  t.appendChild(text("div", "int-title", "Interrupted"));
+  t.appendChild(text("div", "int-sub", "Kiro stopped before it was done."));
+  box.appendChild(t);
+  if (lastSend && lastSend.can) {
+    var b = text("button", "int-go", "Continue");
+    b.onclick = function () {
+      if (b.disabled) return;
+      b.disabled = true;
+      post("/api/prompt", { chatId: d.id, text: "continue" }).then(function () { pollDetail(); pollState(); })
+        .catch(function (e) { b.disabled = false; showToast(friendly(e, "Couldn't send it. Try again.")); });
+    };
+    box.appendChild(b);
+  }
+  return box;
+}
 function pollDetail() {
   if (openId === null) return;
   api("/api/chat?id=" + encodeURIComponent(openId)).then(function (d) { setConn(true); renderDetail(d); }).catch(function () { setConn(false); });

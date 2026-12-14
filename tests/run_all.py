@@ -38,6 +38,7 @@ TESTS = [
     ("test_open_first.py", "prompting into a chat no window has loaded: only a new bridge on its own folder opens it"),
     ("test_stop_restore.py", "Stop and Restore: the gate, jobs to a new bridge, old bridges refused, restore alerts, restore to the chat's window"),
     ("bridge_check.js", "the bridge's Stop and Restore against a fake Kiro agent: cancel is a notification, restore redraws the chat"),
+    ("test_interrupted.py", "Interrupted: a failed turn is red until opened, never Stopped or New reply; the alert and its tag"),
     ("test_renders.py", "a chat's renders: cards for its links, its list, each file by id, refusals, sandbox header"),
     ("test_away.py", "away timer: commands wait to its end (3 min at least), follow it, stop, Allow, a gone gate, 3 h cap"),
     ("header_check.js", "phone screens: header button, its sheet, side-menu tags, Log out"),

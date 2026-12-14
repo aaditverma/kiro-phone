@@ -44,6 +44,7 @@ in [TIMELINE.md](TIMELINE.md).
 | 41 | Restore a chat from the phone | Built | 13 Dec |
 | 42 | A restore on the Mac alerts "Restored", not "Finished" | Built | 13 Dec |
 | 43 | "Sent to laptop" when the phone's time runs out | Built | 14 Dec |
+| 44 | "Interrupted": a chat Kiro gave up on, in red | Built | 14 Dec |
 | 31 | Renaming chats from the phone | Not doing | 7 Dec |
 | 32 | Allow / Reject on the alert itself | Not doing | 7 Dec |
 | 33 | ngrok for the tunnel on this Mac | Not doing | 7 Dec |
@@ -187,6 +188,18 @@ in [TIMELINE.md](TIMELINE.md).
   count; Kiro's other laptop prompts look as before. After a server restart the row still shows,
   without the command. Renders: `backup/mocks/sent-to-laptop.svg` and
   `backup/mocks/sent-to-laptop-colours.svg`.
+- **44. "Interrupted" (14 Dec; "lets go ahead with interrupted / build it").** When Kiro gives up
+  on a chat mid-turn (its red dot on the laptop, often a lost connection), the chat moves to a red
+  (`#FF6B6B`) section, "Interrupted", right after Needs you, and its line reads "Interrupted · "
+  and its last words. The summary under the workspace's name starts with "1 interrupted". It
+  stays red until you open the chat on the phone, or until the chat runs again. Inside the chat
+  the line under the title says "Interrupted 3 hours ago", and a red note at the end says "Kiro
+  stopped before it was done." with a Continue button, which sends "continue" into the chat (one
+  prompt; only where the message box can send). The phone alert says "Interrupted. Tap to open
+  it." with a warning sign. A Stop never shows as Interrupted: Kiro records the two endings
+  differently ("cancelled" and "error"). The first time it ran, chats interrupted more than a day
+  earlier counted as already seen, so nothing old turned red. Renders:
+  `backup/mocks/all-states.svg` and `backup/mocks/didnt-finish.svg`.
 
 **Folders**
 - **17. Move a chat to another folder (7 Dec).** Press and hold a chat, pick a folder; Undo puts it
@@ -217,7 +230,10 @@ in [TIMELINE.md](TIMELINE.md).
   "Finished", nothing for a restore made from the phone, and a restore never counts as a new
   reply. A chat restored on the laptop looks the same on the phone.
 - **21. Drafts kept on the Mac (11 Dec).** What you type waits on the Mac until you send it, and a
-  Drafts filter lists the chats that have one.
+  Drafts filter lists the chats that have one. Since 14 Dec a chat with only pictures waiting
+  counts as a draft too ("Draft: 1 picture"); those pictures stay on the phone, so closing the app
+  drops them. The message box hides its scroll bar and rounds its corners less once it's taller
+  than one line, so the text stays inside it.
 - **22. Screenshots with a message (11 Dec; steadier 12 Dec).** Up to 3 PNG, JPG or WebP files,
   saved in the chat's workspace and named in the message. Since 12 Dec the page keeps its own copy
   of each picture from the moment it's attached, and an upload whose connection drops is tried once

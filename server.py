@@ -593,6 +593,7 @@ def summarise_all(lines):
     in_turn = False
     finish = None   # the last turn that ended normally (New reply, until the phone opens the chat)
     last_stop = None   # why the last turn ended: "end_turn", "cancelled", "error", ...
+    failed = None   # the last turn that Kiro gave up on (stopReason "error"): "Interrupted"
     for line in lines:
         r = _chat_row(line)
         if r is None:
@@ -612,6 +613,8 @@ def summarise_all(lines):
             last_stop = p.get("stopReason") or "end_turn"
             if last_stop == "end_turn":
                 finish = row.get("id") or ((ts or "") + "|end")
+            elif last_stop == "error":
+                failed = row.get("id") or ((ts or "") + "|error")
         elif t == "user":
             last_user = mask(p.get("content"), 160)
         elif t == "assistant" and p.get("operationType") == "Say":
@@ -636,7 +639,10 @@ def summarise_all(lines):
         state = "idle"
     preview = last_say or last_user or ""
     return {"label": label, "state": state, "preview": preview, "activity": current_activity,
-            "last_ts": last_ts, "finish": finish, "stopped": state == "idle" and last_stop == "cancelled"}
+            "last_ts": last_ts, "finish": finish, "stopped": state == "idle" and last_stop == "cancelled",
+            # Kiro gave up mid-turn (its red dot): told apart from a Stop, which is "cancelled"
+            "interrupted": state == "idle" and last_stop == "error",
+            "failedEnd": failed if (state == "idle" and last_stop == "error") else None}
 
 
 # New reply: a chat whose last normal finish the phone hasn't opened yet shows green in the
@@ -667,6 +673,8 @@ def _seen_load():
                 if f:
                     _SEEN[c["id"]] = f
             _seen_save()
+        if _interrupted_init(_SEEN):
+            _seen_save()
     return _SEEN
 
 
@@ -685,6 +693,30 @@ def is_new_reply(chat_id, finish):
         return False
     with _SEEN_LOCK:
         return _seen_load().get(chat_id) != finish
+
+
+# Interrupted (Kiro gave up mid-turn): red until the phone opens the chat, or the chat runs again. It keeps
+# its own entry in seen.json, under "<chat id>#interrupted". The first time this runs, a chat interrupted
+# more than a day ago counts as already seen, so nothing old turns red.
+INT_KEY = "#interrupted"
+INT_INIT = "#interrupted-init"
+
+
+def _interrupted_init(seen, chats=None):
+    if seen.get(INT_INIT):
+        return False
+    now = datetime.now(timezone.utc)
+    for c in (chats if chats is not None else all_chats()):
+        s = summarise_all(tail_lines(c["messages"]))
+        when = parse_ts(s["last_ts"]) if s["last_ts"] else None
+        if s["failedEnd"] and (when is None or (now - when).total_seconds() > 86400):
+            seen[c["id"] + INT_KEY] = s["failedEnd"]
+    seen[INT_INIT] = 1
+    return True
+
+
+def is_interrupted(chat_id, failed_end):
+    return bool(failed_end) and is_new_reply(chat_id + INT_KEY, failed_end)
 
 
 # Drafts typed on the phone, kept on the Mac (drafts.json: private, git leaves it out), so a draft
@@ -1170,6 +1202,7 @@ def chat_list(assigns=None, key=None):
             # after a restore: the last thing then is the rewind, not a reply)
             "newReply": state == "idle" and is_new_reply(c["id"], s["finish"]) and not ends_with_revert(raw),
             "stopped": s["stopped"],   # the last turn was stopped from the phone or the laptop
+            "interrupted": state == "idle" and is_interrupted(c["id"], s["failedEnd"]),   # red until opened
             "canStop": state == "working" and control_state(c)["canStop"],   # a Stop button on a working chat
             "draft": draft_preview(drafts.get(c["id"])),   # the start of the phone's draft, or None
             "draftAt": (drafts[c["id"]].get("at") if isinstance(drafts.get(c["id"]), dict) else None),
@@ -1440,6 +1473,8 @@ def chat_detail(chat_id):
         "projectName": project_name(target["projPath"]) if target["projPath"] else "No workspace",
         "finish": summ["finish"],   # the phone has this chat open: its last finish is seen
         "stopped": summ["stopped"],   # the last turn was stopped (the bar reads "Stopped" not "Finished")
+        "interrupted": summ["interrupted"] and state == "idle",   # Kiro gave up mid-turn: the red note + Continue
+        "failedEnd": summ["failedEnd"],   # opened on the phone: no longer red in the list
         "rendersCount": len(chat_renders(target["id"], linked)),   # the picture button in its top bar
         **control_state(target),   # canStop (while working), canRestore (hold a message to restore)
     }
@@ -2704,6 +2739,8 @@ def _post_alert(topic, a):
     msg = {"topic": topic, "title": a["title"], "message": a["message"], "priority": a["priority"]}
     if a.get("click"):
         msg["click"] = a["click"]
+    if a.get("tags"):
+        msg["tags"] = list(a["tags"])
     req = urllib.request.Request(NTFY_SERVER + "/", data=json.dumps(msg).encode("utf-8"), method="POST",
                                  headers={"Content-Type": "application/json"})
     with _ntfy_open(req) as r:
@@ -2722,11 +2759,12 @@ def app_link(chat_id=None):
     return OPEN_IN + base + "/" + (f"?open={quote(chat_id, safe='')}" if chat_id else "")
 
 
-def alert(title, message, priority=ALERT_PRIORITY, chat_id=None):
-    """Queue one alert; its link opens that chat. Does nothing while alerts are off."""
+def alert(title, message, priority=ALERT_PRIORITY, chat_id=None, tags=None):
+    """Queue one alert; its link opens that chat. Does nothing while alerts are off. `tags`: ntfy tags,
+    e.g. ["warning"], which ntfy shows as an emoji before the title."""
     if not ntfy_topic():
         return False
-    ALERTS.put({"title": title, "message": message, "priority": priority, "click": app_link(chat_id)})
+    ALERTS.put({"title": title, "message": message, "priority": priority, "click": app_link(chat_id), "tags": tags})
     return True
 
 
@@ -2803,7 +2841,7 @@ def finish_message(m, status):
     if stop == "cancelled":
         return None
     if stop == "error":
-        return "Stopped on an error."
+        return "Interrupted. Tap to open it."
     if stop != "end_turn":
         return f"Stopped ({mask(stop, 40)})."
     reply = (m["reply"] or "").strip()
@@ -2859,7 +2897,7 @@ def watch_once():
             w["end"] = m["end"]
             msg = finish_message(m, c.get("status"))
             if msg:
-                alert(alert_name(c), msg, ALERT_PRIORITY, c["id"])
+                alert(alert_name(c), msg, ALERT_PRIORITY, c["id"], tags=["warning"] if m["stop"] == "error" else None)
         if m["prompts"] - w["prompts"]:
             alert(alert_name(c), "Waiting for an approval on the laptop.", ALERT_PRIORITY, c["id"])
         w["prompts"] = set(m["prompts"])
@@ -3440,6 +3478,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(404, json.dumps({"error": "not found"}))
             c = next((x for x in all_chats() if x["id"] == detail["id"]), None)
             mark_seen(detail["id"], detail.get("finish"))   # opened on the phone: no longer a New reply
+            mark_seen(detail["id"] + INT_KEY, detail.get("failedEnd"))   # ...and no longer red as Interrupted
             dr = get_drafts().get(detail["id"])
             detail = dict(detail, send=send_state(c) if c else {"show": "none"},
                           draft=(dr.get("text") if isinstance(dr, dict) else "") or "")

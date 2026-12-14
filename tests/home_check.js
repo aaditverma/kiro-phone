@@ -146,6 +146,18 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
         && lineOf("Phone alerts").textContent === "Draft: also check the error", lineOf("Phone alerts").textContent);
   check("an ordinary finished chat: grey line, no tags", lineOf("Install Tailscale").className === "status idle"
         && find(byId.list, "pill").length === 0, lineOf("Install Tailscale").className);
+  // Interrupted (Kiro gave up mid-turn): a red group right under Needs you, a red line, and the count first in red
+  const ti = ctx.lastData.chats.find((x) => x.id === "i1");
+  ti.interrupted = true;
+  ctx.renderList(ctx.lastData); await flush();
+  check("Interrupted: its own red group right under Needs you", JSON.stringify(heads().slice(0, 3)) === JSON.stringify(["Needs you", "Interrupted", "New reply"])
+        && find(byId.list, "sec-head").some((e) => e.textContent === "Interrupted" && e.className === "sec-head interrupted"), JSON.stringify(heads()));
+  check("...its line is red: Interrupted, then its last words", lineOf("Install Tailscale").className === "status interrupted"
+        && lineOf("Install Tailscale").textContent === "Interrupted \u00B7 Pushed to GitHub.", lineOf("Install Tailscale").textContent);
+  check("...and the count under the name comes first, in red", byId["hero-sum"].children[0] && byId["hero-sum"].children[0].className === "hs-interrupted"
+        && byId["hero-sum"].children[0].textContent === "1 interrupted", byId["hero-sum"].textContent);
+  delete ti.interrupted;
+  ctx.renderList(ctx.lastData); await flush();
   check("times are short (now, 25m)", find(cardOf("Sign-in page fixes"), "when")[0].textContent === "25m");
   const order = find(byId.list, "sec-head").map((e) => e.textContent), cards = find(byId.list, "card").map((c) => c.children[0].children[0].textContent);
   check("a new reply sits under its own heading, above Working, and not again in its folder", cards.indexOf("Sign-in page fixes") === cards.lastIndexOf("Sign-in page fixes")

@@ -216,7 +216,7 @@ try:
     turn(MSG, "Shall I push it?")
     check("asking alert", wait_for("Is asking you something.") is not None, GOT[-3:])
     turn(MSG, None, "error")
-    check("error alert", wait_for("Stopped on an error.") is not None, GOT[-3:])
+    check("error alert: Interrupted", wait_for("Interrupted. Tap to open it.") is not None, GOT[-3:])
     turn(MSG, "Stopping.", "cancelled")
     check("no alert when you stopped it", not quiet_for(0.8))
 

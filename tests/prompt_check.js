@@ -55,6 +55,7 @@ const server = { on: new Set(), promptOn: new Set(), promptable: new Set(["mn"])
 const posts = [];
 let sendState = { show: "box", can: true, hint: "Goes into this chat on your Mac \u00B7 7 of 10 left today" };
 let promptReply = { status: 200, body: { ok: true, left: 6 } };
+let detailInterrupted = false;   // the open chat's last turn was interrupted
 const savedDrafts = {};   // the fake Mac's drafts.json
 const timeline = [
   { id: "1", who: "you", text: "first", ago: "5m ago" },
@@ -86,7 +87,7 @@ function fetch(url, opts) {
   if (url.indexOf("/api/chat?") === 0) {
     const id = decodeURIComponent(url.split("id=")[1]);
     return reply({ id, title: "chat " + id, state: "idle", ago: "1m ago", timeline, project: "mn", projectName: "main", send: sendState,
-                   draft: savedDrafts[id] || "", canStop: false, canRestore: true });
+                   draft: savedDrafts[id] || "", canStop: false, canRestore: true, interrupted: detailInterrupted });
   }
   if (url === "/api/state") return reply(stateNow());
   return Promise.reject(new Error("unexpected " + url));
@@ -231,6 +232,29 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   ctx.openRestore();
   check("...and the restore sheet can't be opened", (byId["restore-sheet"].className || "").indexOf("open") < 0, byId["restore-sheet"].className);
   ctx.exitSelect();
+
+  // 9c. Interrupted: the bar says so in red, a red note ends the chat, and Continue sends "continue"
+  detailInterrupted = true;
+  sendState = { show: "box", can: true, hint: "Goes into this chat on your Mac \u00B7 5 of 10 left today" };
+  ctx.pollDetail(); await flush();
+  const note = byId.timeline.children.find((m) => m.className === "int-note");
+  check("Interrupted: the bar is red", byId.sub.className.indexOf("interrupted") >= 0 && byId.sub.textContent.indexOf("Interrupted") === 0, byId.sub.className + " " + byId.sub.textContent);
+  check("...a red note ends the chat", !!note && note.textContent.indexOf("Kiro stopped before it was done.") >= 0);
+  const go = note && note.children.find((x) => x.className === "int-go");
+  check("...with a Continue button where the box can send", !!go && go.textContent === "Continue");
+  const before = posts.filter((p) => p.url === "/api/prompt").length;
+  if (go) { go.onclick(); await flush(); }
+  const lastP = posts.filter((p) => p.url === "/api/prompt").pop() || {};
+  check("...Continue sends \"continue\" to that chat", posts.filter((p) => p.url === "/api/prompt").length === before + 1
+        && lastP.body && lastP.body.text === "continue" && lastP.body.chatId === "c1", JSON.stringify(lastP));
+  sendState = { show: "note", note: "Prompting is off here.", sub: "Tap On at the top to switch it on." };
+  ctx.pollDetail(); await flush();
+  const note2 = byId.timeline.children.find((m) => m.className === "int-note");
+  check("...where it can't send: the note without Continue", !!note2 && !note2.children.some((x) => x.className === "int-go"));
+  detailInterrupted = false;
+  sendState = { show: "box", can: true, hint: "Goes into this chat on your Mac \u00B7 5 of 10 left today" };
+  ctx.pollDetail(); await flush();
+  check("...not interrupted: no note", !byId.timeline.children.some((m) => m.className === "int-note"));
 
   // 10. "from your phone"
   const metas = byId.timeline.children.map((m) => (m.children[0] ? m.children[0].children[0].textContent : ""));

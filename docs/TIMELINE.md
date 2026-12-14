@@ -280,6 +280,19 @@ they were noted. "Now → next" at the bottom is where things stand.
     it's answered there.
   - If the chat is open on the phone when its command goes, a note says so.
 
+### Phase 27: "Interrupted" (14 Dec)
+- **Why:** chats that lapsed mid-turn, usually on a bad connection, showed on the phone as
+  ordinary finished chats, and the alert called them "Stopped", which is the word for a Stop you
+  pressed.
+- **Built:**
+  - A red "Interrupted" section right after Needs you, a red line on the chat, and the count first
+    under the workspace's name. It stays red until the chat is opened on the phone or runs again.
+  - Inside the chat, a red note with a Continue button that sends "continue".
+  - The alert says "Interrupted. Tap to open it." with a warning sign. Kiro records a Stop and a
+    failed turn differently, so the two are never mixed up.
+  - Drafts: a chat with only pictures waiting counts as a draft; the message box hides its scroll
+    bar.
+
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making
   folders, phone alerts, drafts, sending prompts with screenshots, and stopping and restoring chats
