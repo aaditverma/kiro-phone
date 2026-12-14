@@ -203,7 +203,8 @@ in [TIMELINE.md](TIMELINE.md).
 - **4. Stop a chat (13 Dec; you asked 12 Dec: "being able to cancel and restore from phone would
   be quite perfect").** A stop button on a Working chat's card (since 14 Dec its square is about
   10 px in the 28 px circle, was 4 px: "the square gotta be bigger"), and in the chat the round button
-  turns into a grey stop while Kiro works (holding it still adds pictures). One tap stops it, like
+  turns into a grey stop while Kiro works, with the same 10 px square since 14 Dec, was 8 px
+  (holding it still adds pictures). One tap stops it, like
   the laptop's Stop, and the chat then shows "Stopped". It needs Prompting on and the bridge from
   13 Dec in the Kiro window that has the chat open. The 11 Dec ideas for stopping everything at
   once (block every step of a chat, every approval off in one tap, cut off other networks) aren't
