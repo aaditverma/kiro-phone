@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Interrupted (14 Dec 2026): a chat whose last turn Kiro gave up on (stopReason "error", its red dot on the
-laptop). It must never read as Stopped (a Stop is "cancelled") or as a New reply, it stays red until the phone
-opens it or the chat runs again, nothing old turns red the first time, and the alert says so with a warning tag.
+laptop). It must never read as Stopped (a Stop is "cancelled") or as a New reply, it stays red until the chat runs
+again, even once the phone has opened it (15 Dec), nothing old turns red the first time, and the alert says so
+with a warning tag.
 Imports server.py with every file it writes in a temp folder; nothing real is touched."""
 import importlib.util
 import json
@@ -51,11 +52,17 @@ check("running again after a failed turn: working, not Interrupted", s["state"] 
 s = srv.summarise_all(turn(1, "end_turn"))
 check("a normal finish: not Interrupted", s["interrupted"] is False and s["finish"] == "e1", s)
 
-# red until the phone opens it (seen.json under "<chat>#interrupted")
+# red until the chat runs again: opening it on the phone doesn't clear it (15 Dec)
 srv._SEEN = {srv.INT_INIT: 1}
 check("not yet opened: red", srv.is_interrupted("c1", "e1") is True)
-srv.mark_seen("c1" + srv.INT_KEY, "e1")
-check("opened on the phone: no longer red", srv.is_interrupted("c1", "e1") is False)
+opened = getattr(srv, "opened_on_phone", None)
+check("opening a chat on the phone is its own step", opened is not None)
+if opened:
+    opened({"id": "c1", "finish": "f0", "failedEnd": "e1"})
+check("...opened on the phone: still red", srv.is_interrupted("c1", "e1") is True)
+check("...but its last reply is no longer a New reply", opened is not None and srv.is_new_reply("c1", "f0") is False)
+srv.mark_seen("c1" + srv.INT_KEY, "e1")   # what the first run does for an old interruption
+check("an interruption the first run counted as seen: not red", srv.is_interrupted("c1", "e1") is False)
 check("interrupted again later: red again", srv.is_interrupted("c1", "e9") is True)
 check("no failed turn: never red", srv.is_interrupted("c1", None) is False)
 check("seen for Interrupted doesn't touch New reply", srv.is_new_reply("c1", "f1") is True)

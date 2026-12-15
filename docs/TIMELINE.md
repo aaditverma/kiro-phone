@@ -286,8 +286,9 @@ they were noted. "Now → next" at the bottom is where things stand.
   pressed.
 - **Built:**
   - A red "Interrupted" section right after Needs you, a red line on the chat, and the count first
-    under the workspace's name. It stays red until the chat is opened on the phone or runs again.
-  - Inside the chat, a red note with a Continue button that sends "continue".
+    under the workspace's name. It stays red until the chat runs again (until 15 Dec, opening it
+    on the phone cleared it too).
+  - Inside the chat, a red note with a Resume button that sends "resume" (Continue until 15 Dec).
   - The alert says "Interrupted. Tap to open it." with a warning sign. Kiro records a Stop and a
     failed turn differently, so the two are never mixed up.
   - Drafts: a chat with only pictures waiting counts as a draft; the message box hides its scroll

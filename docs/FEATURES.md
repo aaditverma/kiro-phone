@@ -9,6 +9,7 @@ in [TIMELINE.md](TIMELINE.md).
 | 1 | Accept or reject Kiro's file reviews from the phone | Next | 10 Dec |
 | 2 | PDFs and other documents with a message | Next | 11 Dec |
 | 3 | Every approval on the phone, not just commands | Needs your decision | 7 Dec |
+| 45 | Finished chats from other workspaces, in the side menu | Needs your decision | 15 Dec |
 | 5 | A licence for the code | Tabled | 11 Dec |
 | 6 | New chats from the phone | Later | 11 Dec |
 | 37 | The chips slide up into the header as you scroll | Later | 11 Dec |
@@ -44,7 +45,7 @@ in [TIMELINE.md](TIMELINE.md).
 | 41 | Restore a chat from the phone | Built | 13 Dec |
 | 42 | A restore on the Mac alerts "Restored", not "Finished" | Built | 13 Dec |
 | 43 | "Sent to laptop" when the phone's time runs out | Built | 14 Dec |
-| 44 | "Interrupted": a chat Kiro gave up on, in red | Built | 14 Dec |
+| 44 | "Interrupted": a chat Kiro gave up on, in red | Built | 15 Dec |
 | 31 | Renaming chats from the phone | Not doing | 7 Dec |
 | 32 | Allow / Reject on the alert itself | Not doing | 7 Dec |
 | 33 | ngrok for the tunnel on this Mac | Not doing | 7 Dec |
@@ -78,6 +79,16 @@ in [TIMELINE.md](TIMELINE.md).
 - **Choice 2:** file changes inside the workspace: keep running without asking (recommended),
   send every change to the phone, or ask only where your normal Kiro rules would.
 - **To go ahead:** reply with your picks, for example "A, keep", and "build it".
+
+### 45. Finished chats from other workspaces, in the side menu (since 15 Dec)
+- **You asked:** "could we somehow show completed chats in the side window because that would be
+  quite nice if I'm in another workspace".
+- **Now:** a workspace's row says how many chats it has and how many are active; nothing says one
+  of them has a new reply or was interrupted.
+- **Options** (drawn in `backup/mocks/drawer-done.svg`): A, a green count on the workspace's row;
+  B, those chats listed under their workspace; C (recommended), one list of them at the top of the
+  menu, tap one to open it. With each, a green dot on the menu button. One server restart.
+- **To go ahead:** reply with a letter and "build it".
 
 ## Tabled
 
@@ -192,9 +203,9 @@ in [TIMELINE.md](TIMELINE.md).
   on a chat mid-turn (its red dot on the laptop, often a lost connection), the chat moves to a red
   (`#FF6B6B`) section, "Interrupted", right after Needs you, and its line reads "Interrupted · "
   and its last words. The summary under the workspace's name starts with "1 interrupted". It
-  stays red until you open the chat on the phone, or until the chat runs again. Inside the chat
+  stays red until the chat runs again, even after you open it on the phone (15 Dec). Inside the chat
   the line under the title says "Interrupted 3 hours ago", and a red note at the end says "Kiro
-  stopped before it was done." with a Continue button, which sends "continue" into the chat (one
+  stopped before it was done." with a Resume button, which sends "resume" into the chat (one
   prompt; only where the message box can send). The phone alert says "Interrupted. Tap to open
   it." with a warning sign. A Stop never shows as Interrupted: Kiro records the two endings
   differently ("cancelled" and "error"). The first time it ran, chats interrupted more than a day

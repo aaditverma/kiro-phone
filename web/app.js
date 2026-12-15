@@ -1615,7 +1615,7 @@ function renderDetail(d) {
   else window.scrollTo(0, prevY);
 }
 
-// Kiro gave up on this chat's last turn (its red dot on the laptop). Continue sends "continue", what you'd
+// Kiro gave up on this chat's last turn (its red dot on the laptop). Resume sends "resume", what you'd
 // type on the laptop (one prompt); it shows only where the message box can send.
 function interruptedNote(d) {
   var box = text("div", "int-note");
@@ -1624,11 +1624,11 @@ function interruptedNote(d) {
   t.appendChild(text("div", "int-sub", "Kiro stopped before it was done."));
   box.appendChild(t);
   if (lastSend && lastSend.can) {
-    var b = text("button", "int-go", "Continue");
+    var b = text("button", "int-go", "Resume");
     b.onclick = function () {
       if (b.disabled) return;
       b.disabled = true;
-      post("/api/prompt", { chatId: d.id, text: "continue" }).then(function () { pollDetail(); pollState(); })
+      post("/api/prompt", { chatId: d.id, text: "resume" }).then(function () { pollDetail(); pollState(); })
         .catch(function (e) { b.disabled = false; showToast(friendly(e, "Couldn't send it. Try again.")); });
     };
     box.appendChild(b);

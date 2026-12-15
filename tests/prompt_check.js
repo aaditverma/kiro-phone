@@ -233,7 +233,7 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   check("...and the restore sheet can't be opened", (byId["restore-sheet"].className || "").indexOf("open") < 0, byId["restore-sheet"].className);
   ctx.exitSelect();
 
-  // 9c. Interrupted: the bar says so in red, a red note ends the chat, and Continue sends "continue"
+  // 9c. Interrupted: the bar says so in red, a red note ends the chat, and Resume sends "resume"
   detailInterrupted = true;
   sendState = { show: "box", can: true, hint: "Goes into this chat on your Mac \u00B7 5 of 10 left today" };
   ctx.pollDetail(); await flush();
@@ -241,12 +241,12 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   check("Interrupted: the bar is red", byId.sub.className.indexOf("interrupted") >= 0 && byId.sub.textContent.indexOf("Interrupted") === 0, byId.sub.className + " " + byId.sub.textContent);
   check("...a red note ends the chat", !!note && note.textContent.indexOf("Kiro stopped before it was done.") >= 0);
   const go = note && note.children.find((x) => x.className === "int-go");
-  check("...with a Continue button where the box can send", !!go && go.textContent === "Continue");
+  check("...with a Resume button where the box can send", !!go && go.textContent === "Resume", go && go.textContent);
   const before = posts.filter((p) => p.url === "/api/prompt").length;
   if (go) { go.onclick(); await flush(); }
   const lastP = posts.filter((p) => p.url === "/api/prompt").pop() || {};
-  check("...Continue sends \"continue\" to that chat", posts.filter((p) => p.url === "/api/prompt").length === before + 1
-        && lastP.body && lastP.body.text === "continue" && lastP.body.chatId === "c1", JSON.stringify(lastP));
+  check("...Resume sends \"resume\" to that chat", posts.filter((p) => p.url === "/api/prompt").length === before + 1
+        && lastP.body && lastP.body.text === "resume" && lastP.body.chatId === "c1", JSON.stringify(lastP));
   sendState = { show: "note", note: "Prompting is off here.", sub: "Tap On at the top to switch it on." };
   ctx.pollDetail(); await flush();
   const note2 = byId.timeline.children.find((m) => m.className === "int-note");

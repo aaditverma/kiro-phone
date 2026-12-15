@@ -688,6 +688,12 @@ def mark_seen(chat_id, finish):
             _seen_save()
 
 
+def opened_on_phone(detail):
+    """The phone opened this chat: its last reply is no longer a New reply. An Interrupted chat stays
+    red until it runs again (his rule, 15 Dec), so opening it doesn't touch that."""
+    mark_seen(detail["id"], detail.get("finish"))
+
+
 def is_new_reply(chat_id, finish):
     if not finish:
         return False
@@ -695,9 +701,10 @@ def is_new_reply(chat_id, finish):
         return _seen_load().get(chat_id) != finish
 
 
-# Interrupted (Kiro gave up mid-turn): red until the phone opens the chat, or the chat runs again. It keeps
-# its own entry in seen.json, under "<chat id>#interrupted". The first time this runs, a chat interrupted
-# more than a day ago counts as already seen, so nothing old turns red.
+# Interrupted (Kiro gave up mid-turn): red until the chat runs again, even after the phone opens it (his
+# rule, 15 Dec: "it stays till we work on it"). The first time this ran, a chat interrupted more than a day
+# earlier was put in seen.json, under "<chat id>#interrupted", so nothing old turned red. Until 15 Dec,
+# opening a chat on the phone put it there too.
 INT_KEY = "#interrupted"
 INT_INIT = "#interrupted-init"
 
@@ -1202,7 +1209,7 @@ def chat_list(assigns=None, key=None):
             # after a restore: the last thing then is the rewind, not a reply)
             "newReply": state == "idle" and is_new_reply(c["id"], s["finish"]) and not ends_with_revert(raw),
             "stopped": s["stopped"],   # the last turn was stopped from the phone or the laptop
-            "interrupted": state == "idle" and is_interrupted(c["id"], s["failedEnd"]),   # red until opened
+            "interrupted": state == "idle" and is_interrupted(c["id"], s["failedEnd"]),   # red until it runs again
             "canStop": state == "working" and control_state(c)["canStop"],   # a Stop button on a working chat
             "draft": draft_preview(drafts.get(c["id"])),   # the start of the phone's draft, or None
             "draftAt": (drafts[c["id"]].get("at") if isinstance(drafts.get(c["id"]), dict) else None),
@@ -1473,8 +1480,8 @@ def chat_detail(chat_id):
         "projectName": project_name(target["projPath"]) if target["projPath"] else "No workspace",
         "finish": summ["finish"],   # the phone has this chat open: its last finish is seen
         "stopped": summ["stopped"],   # the last turn was stopped (the bar reads "Stopped" not "Finished")
-        "interrupted": summ["interrupted"] and state == "idle",   # Kiro gave up mid-turn: the red note + Continue
-        "failedEnd": summ["failedEnd"],   # opened on the phone: no longer red in the list
+        "interrupted": summ["interrupted"] and state == "idle",   # Kiro gave up mid-turn: the red note + Resume
+        "failedEnd": summ["failedEnd"],
         "rendersCount": len(chat_renders(target["id"], linked)),   # the picture button in its top bar
         **control_state(target),   # canStop (while working), canRestore (hold a message to restore)
     }
@@ -3477,8 +3484,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if detail is None:
                 return self._send(404, json.dumps({"error": "not found"}))
             c = next((x for x in all_chats() if x["id"] == detail["id"]), None)
-            mark_seen(detail["id"], detail.get("finish"))   # opened on the phone: no longer a New reply
-            mark_seen(detail["id"] + INT_KEY, detail.get("failedEnd"))   # ...and no longer red as Interrupted
+            opened_on_phone(detail)   # no longer a New reply; Interrupted stays red until the chat runs again
             dr = get_drafts().get(detail["id"])
             detail = dict(detail, send=send_state(c) if c else {"show": "none"},
                           draft=(dr.get("text") if isinstance(dr, dict) else "") or "")
