@@ -229,8 +229,10 @@ in [TIMELINE.md](TIMELINE.md).
   once (block every step of a chat, every approval off in one tap, cut off other networks) aren't
   built.
 - **41. Restore a chat (13 Dec).** Press and hold one of your messages for Copy and Restore.
-  Restore takes the chat back to before that message, as Restore does on the laptop ("Stop and
-  restore?" while Kiro works). A Kiro window that already shows the chat only shows the restore
+  Since 15 Dec holding Kiro's reply offers Copy too, for the whole reply ("i can't copy kiro
+  responses by long pressing"), and tapping a held message again lets it go. Restore takes the
+  chat back to before that message, as Restore does on the laptop ("Stop and restore?" while Kiro
+  works). A Kiro window that already shows the chat only shows the restore
   properly after you quit and reopen Kiro (Cmd+Q), which you were okay with. Same needs as 4.
 - **42. A restore on the Mac alerts "Restored" (13 Dec).** "Restored on your Mac." instead of
   "Finished", nothing for a restore made from the phone, and a restore never counts as a new

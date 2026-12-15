@@ -299,6 +299,11 @@ they were noted. "Now → next" at the bottom is where things stand.
   first, and a tap opens the chat. Their workspaces' dots turn red or green, and the menu button gets
   a green dot while one is there.
 
+### Phase 29: copying Kiro's replies (15 Dec)
+- Holding Kiro's reply opens the same bar as holding your own message, with Copy only, and Copy
+  takes the whole reply. A tap on a held message, Kiro's or yours, lets it go, and only one message
+  is ringed at a time.
+
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making
   folders, phone alerts, drafts, sending prompts with screenshots, and stopping and restoring chats

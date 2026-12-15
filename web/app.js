@@ -228,20 +228,27 @@ function reselect() {   // re-find and ring the held message after the timeline 
 }
 
 function attachRestoreHold(elm, it) {
-  var timer = null, sx = 0, sy = 0;
+  // held: this press opened the bar, so the click that may follow when the finger lifts must not close it again
+  var timer = null, sx = 0, sy = 0, held = false;
   function clear() { if (timer) { clearTimeout(timer); timer = null; } }
-  function go() { timer = null; try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {} enterSelect(it); }
-  elm.addEventListener("touchstart", function (e) { var t = e.touches[0]; sx = t.clientX; sy = t.clientY; timer = setTimeout(go, 500); }, { passive: true });
+  function go() { timer = null; held = true; try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {} enterSelect(it); }
+  elm.addEventListener("pointerdown", function () { held = false; });
+  elm.addEventListener("touchstart", function (e) { var t = e.touches[0]; held = false; sx = t.clientX; sy = t.clientY; timer = setTimeout(go, 500); }, { passive: true });
   elm.addEventListener("touchmove", function (e) { var t = e.touches[0]; if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) clear(); }, { passive: true });
   elm.addEventListener("touchend", clear, { passive: true });
   elm.addEventListener("touchcancel", clear, { passive: true });
-  elm.oncontextmenu = function (e) { if (e && e.preventDefault) e.preventDefault(); enterSelect(it); };
+  elm.oncontextmenu = function (e) { if (e && e.preventDefault) e.preventDefault(); held = true; enterSelect(it); };
+  // a tap on a message while one is held lets it go (the held one or any other)
+  elm.addEventListener("click", function () { if (held) { held = false; return; } if (selMsg) exitSelect(); });
 }
 
 function enterSelect(it) {
-  // the bar always offers Copy; Restore only where it is allowed (and while RESTORE_ON)
-  if (el("msa-restore")) el("msa-restore").hidden = !(lastControl && lastControl.canRestore);
-  selMsg = { id: it.id, text: splitAttached(it.text || "").text };
+  // the bar always offers Copy; Restore only on your own messages (a chat goes back to one of them), where it
+  // is allowed (and while RESTORE_ON)
+  if (selEl) { selEl.classList.remove("sel"); selEl = null; }   // holding another message: only one blue ring
+  var mine = it.who !== "kiro";
+  if (el("msa-restore")) el("msa-restore").hidden = !(mine && lastControl && lastControl.canRestore);
+  selMsg = { id: it.id, text: mine ? splitAttached(it.text || "").text : String(it.text || ""), mine: mine };
   reselect();
   el("msg-actions").hidden = false;
 }
@@ -254,7 +261,7 @@ function exitSelect() {
 }
 
 function openRestore() {
-  if (!selMsg || !lastControl || !lastControl.canRestore) return;
+  if (!selMsg || !selMsg.mine || !lastControl || !lastControl.canRestore) return;
   var working = !!(lastDetail && lastDetail.state === "working");
   el("restore-title").textContent = working ? "Stop and restore?" : "Restore to this message?";
   el("restore-go").disabled = el("restore-cancel").disabled = false;
@@ -1271,7 +1278,8 @@ function messageEl(it) {
   } else {
     m.appendChild(text("div", null, it.text));
   }
-  if (it.who === "you" && it.id) { m.setAttribute("data-mid", it.id); attachRestoreHold(m, it); }   // hold to restore to here
+  // hold a message: Copy for any message, Restore too on yours
+  if ((it.who === "you" || it.who === "kiro") && it.id) { m.setAttribute("data-mid", it.id); attachRestoreHold(m, it); }
   return m;
 }
 

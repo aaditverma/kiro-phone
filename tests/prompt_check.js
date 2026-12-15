@@ -226,6 +226,43 @@ function type(s) { byId["compose-text"].value = s; byId["compose-text"].fire("in
   ctx.openRestore();
   check("...and Restore opens its sheet", (byId["restore-sheet"].className || "").indexOf("open") >= 0, byId["restore-sheet"].className);
   ctx.exitSelect();
+  // Kiro's reply: holding it offers Copy, never Restore, and Copy takes its whole text
+  ctx.enterSelect({ id: "2", who: "kiro", text: "done\n\nsecond line" });
+  check("holding Kiro's reply opens the bar", byId["msg-actions"].hidden === false);
+  check("...with Copy only: no Restore on Kiro's reply, even where restoring is allowed", byId["msa-restore"].hidden === true);
+  ctx.openRestore();
+  check("...and the restore sheet can't open from it", (byId["restore-sheet"].className || "").indexOf("open") < 0, byId["restore-sheet"].className);
+  check("...Copy takes the reply's whole text", ctx.selMsg && ctx.selMsg.text === "done\n\nsecond line", JSON.stringify(ctx.selMsg));
+  ctx.exitSelect();
+  const kiroMsg = byId.timeline.children.find((m) => (m.className || "").indexOf("msg kiro") === 0);
+  check("Kiro's replies listen for a hold", !!kiroMsg && !!kiroMsg.listeners && !!kiroMsg.listeners.touchstart && !!kiroMsg.attrs && kiroMsg.attrs["data-mid"] === "2",
+        kiroMsg && JSON.stringify(Object.keys(kiroMsg.listeners || {})));
+  // tapping a held message again lets it go: Kiro's replies and your phone messages alike
+  const phoneMsg = byId.timeline.children.find((m) => m.attrs && m.attrs["data-mid"] === "3");
+  byId.timeline.getElementsByClassName = (c) => byId.timeline.children.filter((m) => m.classList.contains(c));
+  const barOpen = () => byId["msg-actions"].hidden === false;
+  const press = (m) => { m.fire("pointerdown"); if (m.listeners.touchstart) m.listeners.touchstart({ touches: [{ clientX: 5, clientY: 5 }] }); };
+  const lift = (m) => { if (m.listeners.touchend) m.listeners.touchend({}); m.fire("click"); };
+  press(kiroMsg); await new Promise((r) => setTimeout(r, 600));
+  check("holding Kiro's reply with a finger opens the bar", barOpen() && ctx.selMsg && ctx.selMsg.id === "2", JSON.stringify(ctx.selMsg));
+  lift(kiroMsg);
+  check("...and lifting the finger after the hold keeps it open", barOpen() && ctx.selMsg && ctx.selMsg.id === "2", JSON.stringify(ctx.selMsg));
+  press(kiroMsg); lift(kiroMsg);
+  check("tapping the held Kiro reply again closes the bar", !barOpen() && ctx.selMsg === null, JSON.stringify(ctx.selMsg));
+  check("...and takes its blue ring off", !kiroMsg.classList.contains("sel"), kiroMsg.className);
+  phoneMsg.fire("pointerdown"); phoneMsg.oncontextmenu({ preventDefault() {} }); phoneMsg.fire("click");
+  check("holding your phone message opens the bar, and the click after the hold keeps it", barOpen() && ctx.selMsg && ctx.selMsg.id === "3", JSON.stringify(ctx.selMsg));
+  press(phoneMsg); lift(phoneMsg);
+  check("tapping your held phone message again closes the bar", !barOpen() && ctx.selMsg === null, JSON.stringify(ctx.selMsg));
+  kiroMsg.fire("pointerdown"); kiroMsg.oncontextmenu({ preventDefault() {} }); kiroMsg.fire("click");
+  phoneMsg.fire("pointerdown"); phoneMsg.oncontextmenu({ preventDefault() {} }); phoneMsg.fire("click");
+  check("holding a second message moves the blue ring: only one is ringed", phoneMsg.classList.contains("sel") && !kiroMsg.classList.contains("sel"),
+        kiroMsg.className + " | " + phoneMsg.className);
+  press(kiroMsg); lift(kiroMsg);
+  check("tapping another message while one is held closes the bar", !barOpen() && ctx.selMsg === null && !phoneMsg.classList.contains("sel"), JSON.stringify(ctx.selMsg));
+  press(kiroMsg); lift(kiroMsg);
+  check("a tap with nothing held opens nothing", !barOpen() && ctx.selMsg === null, JSON.stringify(ctx.selMsg));
+  delete byId.timeline.getElementsByClassName;
   ctx.lastControl = { canStop: false, canRestore: false };
   ctx.enterSelect({ id: "3", who: "you", text: "from the phone" });
   check("where the Mac doesn't allow it: the bar offers Copy only", byId["msg-actions"].hidden === false && byId["msa-restore"].hidden === true);
