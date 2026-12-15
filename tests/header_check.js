@@ -50,6 +50,8 @@ const PROJECTS = [
   { key: "ab", name: "alpha", chats: 1, working: 0, needs: 0, approvable: true, left: "7 days left", until: 1999999999 },
   { key: "vo", name: "site", chats: 1, working: 0, needs: 0, approvable: false, left: null, until: null },
 ];
+let NEWS = [];   // the side menu's list (FEATURES #45)
+const gets = [];
 const projectsNow = () => PROJECTS.map((p) => Object.assign({}, p, { on: server.on.has(p.key), arming: server.arming.has(p.key) }));
 const stateNow = () => ({ approvals: server.on.size > 0, on: Array.from(server.on), arming: Array.from(server.arming), pending: [],
                           promptOn: Array.from(server.promptOn), promptable: Array.from(server.promptable) });
@@ -71,7 +73,8 @@ function fetch(url, opts) {
     if (url === "/api/disconnect") { return reply({ loggedOut: true }); }   // logout; approvals untouched
     return reply({});
   }
-  if (url === "/api/projects") return reply({ projects: projectsNow() });
+  gets.push(url);
+  if (url === "/api/projects") return reply({ projects: projectsNow(), news: NEWS });
   if (url.indexOf("/api/chats") === 0) {
     const key = decodeURIComponent(url.split("project=")[1] || "") || "mn";
     const p = PROJECTS.find((x) => x.key === key);
@@ -98,7 +101,7 @@ const dots = () => byId["hdot-appr"].className.replace("hdot ", "") + "/" + byId
 const sheetDots = () => byId["ctl-dot-appr"].className.replace("hdot ", "") + "/" + byId["ctl-dot-pr"].className.replace("hdot ", "");
 function row(name) {
   for (const r of byId.projects.children) {
-    if (r.children[1] && r.children[1].children[0].textContent === name) return r;
+    if (r.children[1] && r.children[1].children[0] && r.children[1].children[0].textContent === name) return r;
   }
   return null;
 }
@@ -204,6 +207,36 @@ function check(name, ok, info) {
   check("Log out: request sent", posts[posts.length - 1].url === "/api/disconnect");
   check("Log out: approvals left untouched (logout, not stop)", server.on.has("ab"), Array.from(server.on).join());
   check("Log out: reloads to the key screen", reloaded === true);
+
+  // 8. other workspaces' new replies and interrupted chats at the top of the side menu (FEATURES #45)
+  ctx.selectProject("mn", "main");
+  await flush();
+  NEWS = [{ id: "n2", title: "Chapter 3", kind: "interrupted", ago: "1h ago", project: "vo", projectName: "site" },
+          { id: "n1", title: "Login dropdown", kind: "reply", ago: "4m ago", project: "ab", projectName: "alpha" },
+          { id: "n3", title: "Here", kind: "reply", ago: "2m ago", project: "mn", projectName: "main" }];
+  ctx.pollProjects();
+  await flush();
+  const kids = byId.projects.children;
+  const subs = kids.filter((k) => (k.className || "").indexOf("drawer-sub") === 0).map((k) => k.textContent);
+  check("side menu: Interrupted, then New reply, then Projects", JSON.stringify(subs) === JSON.stringify(["Interrupted", "New reply", "Projects"]), JSON.stringify(subs));
+  const items = kids.filter((k) => (k.className || "").indexOf("dnews") === 0);
+  check("...only the other workspaces' chats, each with its time and workspace",
+        items.map((i) => i.textContent).join("|") === "Chapter 31hsite|Login dropdown4malpha", items.map((i) => i.textContent).join("|"));
+  check("...interrupted in red, new replies in green", items[0] && items[0].className === "dnews interrupted" && items[1] && items[1].className === "dnews reply");
+  check("...the menu button gets its green dot", byId["menu-dot"].hidden === false && /something new/.test(byId.menu.getAttribute("aria-label") || ""));
+  check("...the menu's own heading steps aside", byId["drawer-head"].hidden === true);
+  check("...workspace dots: green for a new reply, red for interrupted", row("alpha") && row("alpha").children[0].className === "proj-dot fresh"
+        && row("site") && row("site").children[0].className === "proj-dot interrupted", row("alpha") && row("alpha").children[0].className);
+  check("...and the workspace rows still work", tagOf("alpha") === "On" && subOf("site") === "1 chat", tagOf("alpha") + " / " + subOf("site"));
+  items[0].onclick();
+  await flush();
+  check("...tapping one opens that chat", gets.indexOf("/api/chat?id=n2") >= 0, gets.slice(-3).join(" "));
+  NEWS = [NEWS[2]];
+  ctx.selectProject("mn", "main");
+  ctx.pollProjects();
+  await flush();
+  check("nothing new elsewhere: no list, no dot, the heading back", !byId.projects.children.some((k) => (k.className || "").indexOf("dnews") === 0)
+        && byId["menu-dot"].hidden === true && byId["drawer-head"].hidden === false);
 
   console.log(fails.length ? "\n" + fails.length + " FAILED" : "\nALL PASSED");
   process.exit(fails.length ? 1 : 0);

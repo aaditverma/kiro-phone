@@ -558,6 +558,57 @@ def projects_list():
     return out
 
 
+_FLAGS = {}   # messages.jsonl path -> ((mtime, size), how its last turn ended), for the side menu
+
+
+def _chat_flags(c):
+    """How a chat's last turn ended, read again only when its file changes."""
+    path = c["messages"]
+    try:
+        st = os.stat(path)
+        key = (st.st_mtime, st.st_size)
+    except OSError:
+        key = None
+    hit = _FLAGS.get(path)
+    if key and hit and hit[0] == key:
+        return hit[1]
+    raw = tail_raw(path)
+    s = summarise_all(drop_reverted(raw))
+    flags = {"state": s["state"], "finish": s["finish"], "failedEnd": s["failedEnd"], "last_ts": s["last_ts"],
+             "revert": ends_with_revert(raw)}
+    if key:
+        _FLAGS[path] = (key, flags)
+    return flags
+
+
+NEWS_MAX = 20   # the most the side menu lists
+
+
+def news_list():
+    """Chats with a new reply (green until the phone opens them) or interrupted (red until they run again),
+    in every workspace, newest first. The side menu shows the other workspaces' ones (FEATURES #45)."""
+    out = []
+    for c in all_chats():
+        if c.get("status") == "in_progress":
+            continue
+        f = _chat_flags(c)
+        if f["state"] != "idle":
+            continue
+        if is_interrupted(c["id"], f["failedEnd"]):
+            kind = "interrupted"
+        elif is_new_reply(c["id"], f["finish"]) and not f["revert"]:
+            kind = "reply"
+        else:
+            continue
+        when = parse_ts(f["last_ts"]) or c["mtime"]
+        out.append({"id": c["id"], "title": c["title"], "kind": kind, "ago": ago(when),
+                    "project": c["projKey"] or "(none)",
+                    "projectName": project_name(c["projPath"]) if c["projPath"] else "No workspace",
+                    "sort": when.timestamp() if hasattr(when, "timestamp") else when})
+    out.sort(key=lambda i: i["sort"], reverse=True)
+    return out[:NEWS_MAX]
+
+
 def _chat_row(line):
     """One line of a chat's messages.jsonl as (row, payload, timestamp), or None when it isn't a
     JSON object. Kiro writes these files, so a line or a field of another shape is skipped or
@@ -3466,7 +3517,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(403, json.dumps({"error": "locked"}))
 
         if path == "/api/projects":
-            return self._send(200, json.dumps({"projects": projects_list(), "kiro": kiro_info()}))
+            return self._send(200, json.dumps({"projects": projects_list(), "kiro": kiro_info(), "news": news_list()}))
         if path == "/api/chats":
             q = parse_qs(urlparse(self.path).query)
             key = q.get("project", [None])[0] or MAIN_KEY

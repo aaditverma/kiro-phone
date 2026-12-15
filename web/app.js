@@ -1696,9 +1696,12 @@ function restart(fn, every) { if (timer) clearInterval(timer); fn(); timer = set
 
 // ---- projects drawer (switcher) ----
 
+var drawerNews = [];   // every workspace's new replies and interrupted chats (FEATURES #45)
+
 function pollProjects() {
   api("/api/projects").then(function (d) {
     projects = d.projects || [];
+    drawerNews = d.news || [];
     var cur = null, i;
     for (i = 0; i < projects.length; i++) { if (projects[i].key === projectKey) { cur = projects[i]; break; } }
     if (!cur) {
@@ -1729,9 +1732,18 @@ function renderKiroNote(k) {
 function renderDrawer() {
   var box = el("projects");
   box.innerHTML = "";
+  var others = drawerNews.filter(function (n) { return n.project !== projectKey; });
+  renderNews(box, others);
+  el("menu-dot").hidden = !others.length;   // the menu button's green dot
+  el("menu").setAttribute("aria-label", others.length ? "Projects, something new in another workspace" : "Projects");
+  el("drawer-head").hidden = !!others.length;   // the list's headings come first, then "Projects"
+  if (others.length) box.appendChild(text("div", "drawer-sub", "Projects"));
+  var kinds = {};
+  drawerNews.forEach(function (n) { if (!kinds[n.project] || n.kind === "interrupted") kinds[n.project] = n.kind; });
   projects.forEach(function (p) {
     var row = text("button", "proj" + (p.key === projectKey ? " sel" : ""));
-    row.appendChild(text("span", "proj-dot" + (p.needs ? " needs" : (p.working ? " working" : ""))));
+    var k = kinds[p.key], dot = p.needs ? " needs" : (p.working ? " working" : (k === "interrupted" ? " interrupted" : (k ? " fresh" : "")));
+    row.appendChild(text("span", "proj-dot" + dot));
     var mid = text("div", "proj-mid");
     mid.appendChild(text("div", "proj-name", p.name));
     var sub = p.chats + " " + (p.chats === 1 ? "chat" : "chats");
@@ -1746,6 +1758,26 @@ function renderDrawer() {
     row.appendChild(text("span", "proj-tag" + (on ? " appr" : ""), p.approvable ? (on ? "On" : "Off") : "View only"));
     row.onclick = function () { selectProject(p.key, p.name); };
     box.appendChild(row);
+  });
+}
+
+// Other workspaces' chats that are new: interrupted ones first (red), then new replies (green), newest first
+// in each. A tap opens the chat in its workspace, as an alert's link does (FEATURES #45).
+function renderNews(box, items) {
+  [["interrupted", "Interrupted"], ["reply", "New reply"]].forEach(function (g) {
+    var these = items.filter(function (n) { return n.kind === g[0]; });
+    if (!these.length) return;
+    box.appendChild(text("div", "drawer-sub " + (g[0] === "reply" ? "fresh" : g[0]), g[1]));
+    these.forEach(function (n) {
+      var b = text("button", "dnews " + g[0]);
+      var top = text("span", "dn-top");
+      top.appendChild(text("span", "dn-title", n.title));
+      top.appendChild(text("span", "dn-ago", String(n.ago || "").replace(/ ago$/, "")));
+      b.appendChild(top);
+      b.appendChild(text("span", "dn-ws", n.projectName));
+      b.onclick = function () { closeDrawer(); openFromLink(n.id); };
+      box.appendChild(b);
+    });
   });
 }
 
@@ -1782,7 +1814,7 @@ function openFromLink(id) {
   }).catch(function () {});
 }
 
-function openDrawer() { el("drawer").className = "drawer open"; el("drawer-scrim").className = "drawer-scrim open"; }
+function openDrawer() { pollProjects(); el("drawer").className = "drawer open"; el("drawer-scrim").className = "drawer-scrim open"; }
 function closeDrawer() { el("drawer").className = "drawer"; el("drawer-scrim").className = "drawer-scrim"; }
 
 // ---- approvals footer + per-chat sheet ----

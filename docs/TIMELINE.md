@@ -294,6 +294,11 @@ they were noted. "Now → next" at the bottom is where things stand.
   - Drafts: a chat with only pictures waiting counts as a draft; the message box hides its scroll
     bar.
 
+### Phase 28: other workspaces' news in the side menu (15 Dec)
+- The side menu lists the other workspaces' interrupted chats and new replies at the top, newest
+  first, and a tap opens the chat. Their workspaces' dots turn red or green, and the menu button gets
+  a green dot while one is there.
+
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making
   folders, phone alerts, drafts, sending prompts with screenshots, and stopping and restoring chats

@@ -9,7 +9,6 @@ in [TIMELINE.md](TIMELINE.md).
 | 1 | Accept or reject Kiro's file reviews from the phone | Next | 10 Dec |
 | 2 | PDFs and other documents with a message | Next | 11 Dec |
 | 3 | Every approval on the phone, not just commands | Needs your decision | 7 Dec |
-| 45 | Finished chats from other workspaces, in the side menu | Needs your decision | 15 Dec |
 | 5 | A licence for the code | Tabled | 11 Dec |
 | 6 | New chats from the phone | Later | 11 Dec |
 | 37 | The chips slide up into the header as you scroll | Later | 11 Dec |
@@ -46,6 +45,7 @@ in [TIMELINE.md](TIMELINE.md).
 | 42 | A restore on the Mac alerts "Restored", not "Finished" | Built | 13 Dec |
 | 43 | "Sent to laptop" when the phone's time runs out | Built | 14 Dec |
 | 44 | "Interrupted": a chat Kiro gave up on, in red | Built | 15 Dec |
+| 45 | Other workspaces' new replies, in the side menu | Built | 15 Dec |
 | 31 | Renaming chats from the phone | Not doing | 7 Dec |
 | 32 | Allow / Reject on the alert itself | Not doing | 7 Dec |
 | 33 | ngrok for the tunnel on this Mac | Not doing | 7 Dec |
@@ -79,16 +79,6 @@ in [TIMELINE.md](TIMELINE.md).
 - **Choice 2:** file changes inside the workspace: keep running without asking (recommended),
   send every change to the phone, or ask only where your normal Kiro rules would.
 - **To go ahead:** reply with your picks, for example "A, keep", and "build it".
-
-### 45. Finished chats from other workspaces, in the side menu (since 15 Dec)
-- **You asked:** "could we somehow show completed chats in the side window because that would be
-  quite nice if I'm in another workspace".
-- **Now:** a workspace's row says how many chats it has and how many are active; nothing says one
-  of them has a new reply or was interrupted.
-- **Options** (drawn in `backup/mocks/drawer-done.svg`): A, a green count on the workspace's row;
-  B, those chats listed under their workspace; C (recommended), one list of them at the top of the
-  menu, tap one to open it. With each, a green dot on the menu button. One server restart.
-- **To go ahead:** reply with a letter and "build it".
 
 ## Tabled
 
@@ -211,6 +201,11 @@ in [TIMELINE.md](TIMELINE.md).
   differently ("cancelled" and "error"). The first time it ran, chats interrupted more than a day
   earlier counted as already seen, so nothing old turned red. Renders:
   `backup/mocks/all-states.svg` and `backup/mocks/didnt-finish.svg`.
+- **45. Other workspaces' new replies, in the side menu (15 Dec; "let's do the C and the green dot").**
+  At the top of the side menu: the other workspaces' interrupted chats (red), then their new replies
+  (green), newest first, each with its workspace and how long ago; a tap opens the chat in its
+  workspace. Their workspaces' dots turn red or green the same way, and the menu button gets a small
+  green dot while another workspace has one. Render: `backup/mocks/drawer-done.svg`.
 
 **Folders**
 - **17. Move a chat to another folder (7 Dec).** Press and hold a chat, pick a folder; Undo puts it
