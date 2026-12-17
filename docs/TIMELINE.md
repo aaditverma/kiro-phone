@@ -311,6 +311,10 @@ they were noted. "Now → next" at the bottom is where things stand.
 - With nothing to send, the round button is the mic: hold it and talk, let go and the words wait in
   the box to be checked and sent. Slide left to cancel, up to lock. It's blue while it listens, not
   red, which means Interrupted. Only on the tunnel's https address, where Chrome allows the mic.
+- Approve all: while two or more commands wait, the Needs you line has an amber "Approve all" in
+  the Needs you chip's font, with no background. One tap allows the commands it showed; one that
+  arrives meanwhile keeps waiting. (A first version had to be held until it filled; one tap was
+  cleaner.)
 
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making

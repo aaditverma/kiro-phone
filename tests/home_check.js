@@ -216,34 +216,38 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   check("a refresh of the same command under the finger doesn't lose the tap", decides() === d1 + 1 && (posts.filter((p) => p.url === "/api/decide").pop() || {}).body.id === "pC");
   await new Promise((r) => setTimeout(r, 10));
 
-  // 2c. Approve all, on the Needs you line: only while 2 or more commands wait; a tap does nothing; a hold
-  // allows the commands shown when the finger went down, and one that arrives meanwhile keeps waiting
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 2c. Approve all, on the Needs you line: only while 2 or more commands wait, styled as the Needs you chip;
+  // one tap allows the commands shown when the finger went down, and one that arrives meanwhile keeps waiting.
+  // Like the ticks, a press that began on a tick never lands on it, and one that began on it never lands on a tick.
   const P = (id, command) => ({ id, command, ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 120 });
-  const needsHead = () => find(byId.list, "sec-head").find((e) => e.className === "sec-head needs");
+  const needsHead = () => find(byId.list, "sec-head").find((e) => e.className.indexOf("sec-head needs") === 0);
   const allBtn = () => (needsHead() ? find(needsHead(), "sec-all")[0] || null : null);
+  const press = (el) => { fingerDown(el); if (el.listeners && el.listeners.pointerdown) el.listeners.pointerdown({}); };
+  const tapAll = async (el) => { el.onclick({ stopPropagation() {} }); await flush(); await new Promise((r) => setTimeout(r, 10)); };
   PENDING = [P("pE", "echo e")];
   ctx.pollState(); ctx.pollList(); await flush();
   check("one command waiting: no Approve all", !!needsHead() && !allBtn(), needsHead() && needsHead().textContent);
   PENDING = [P("pE", "echo e"), P("pF", "echo f")];
   ctx.pollState(); ctx.pollList(); await flush();
   const ab = allBtn();
-  check("two waiting: \"Hold to approve all\" on the amber Needs you line", !!ab && needsHead().className === "sec-head needs"
-        && ab.textContent === "Hold to approve all", needsHead() && needsHead().textContent);
+  check("two waiting: \"Approve all\" on the Needs you line", !!ab && ab.textContent === "Approve all"
+        && needsHead().className === "sec-head needs has-all", needsHead() && needsHead().className + " | " + needsHead().textContent);
+  check("...styled as the Needs you chip (the same classes)", !!ab && ab.className === "chip needs has sec-all"
+        && chipOf("Needs you").className.indexOf("chip needs has") === 0, ab && ab.className);
   const e0 = decides();
-  ab.fire("click"); if (ab.onclick) ab.onclick({}); await flush();
-  check("a tap on it approves nothing", decides() === e0);
-  ab.fire("pointerdown"); await wait(300); ab.fire("pointerup"); await wait(800);
-  check("lifting before it fills approves nothing, and it empties again", decides() === e0 && !ab.classList.contains("holding"), ab.className);
-  ab.fire("pointerdown");
-  check("holding it: it fills", ab.classList.contains("holding"), ab.className);
-  PENDING = PENDING.concat([P("pG", "echo g")]);           // a third command arrives while the finger is down
+  press(find(find(byId.list, "wcard")[0], "wc-allow")[0]);   // the finger goes down on a tick...
+  await tapAll(ab);                                           // ...and the click lands on Approve all
+  check("a press that began on a tick doesn't approve them all", decides() === e0, JSON.stringify(posts.filter((p) => p.url === "/api/decide").slice(e0)));
+  press(ab);                                                  // the finger goes down on Approve all...
+  find(find(byId.list, "wcard")[0], "wc-allow")[0].onclick({ stopPropagation() {} }); await flush();
+  await new Promise((r) => setTimeout(r, 10));
+  check("...and one that began on Approve all doesn't land on a tick", decides() === e0);
+  press(allBtn());                                            // a proper tap; a third command arrives before the finger lifts
+  PENDING = PENDING.concat([P("pG", "echo g")]);
   ctx.pollState(); ctx.pollList(); await flush();
-  check("...the list doesn't rebuild under the finger", allBtn() === ab && find(byId.list, "wcard").length === 2, find(byId.list, "wcard").length);
-  await wait(950);
-  ab.fire("pointerup"); await flush();
+  await tapAll(allBtn());                                     // the click lands on the rebuilt button
   const allowed = posts.filter((p) => p.url === "/api/decide").slice(e0);
-  check("held until full: it allows the two commands it showed", allowed.length === 2 && allowed.every((p) => p.body.decision === "allow")
+  check("one tap allows the two commands it showed", allowed.length === 2 && allowed.every((p) => p.body.decision === "allow")
         && allowed.map((p) => p.body.id).sort().join() === "pE,pF", JSON.stringify(allowed.map((p) => p.body)));
   check("...not the one that arrived meanwhile: it keeps waiting, on its own", PENDING.length === 1 && PENDING[0].id === "pG"
         && find(byId.list, "wcard").length === 1 && !allBtn(), JSON.stringify(PENDING.map((p) => p.id)));

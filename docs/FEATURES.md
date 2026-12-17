@@ -124,7 +124,10 @@ in [TIMELINE.md](TIMELINE.md).
   same height as a chat card (your idea): the chat's name, cut with … when needed, and the time
   left on the top line, the command under them, and ✓ and ✕ on the right as big as the card
   allows ("take the whole available space just not create more space"). The draining bar and
-  the colour ideas wait for the full redesign (40).
+  the colour ideas wait for the full redesign (40). Since 17 Dec, while two or more commands
+  wait, the Needs you line has an amber "Approve all" in the Needs you chip's font, with no
+  background behind it. One tap allows the commands it showed when your finger went down; one that arrives
+  meanwhile keeps waiting for its own ✓.
 - **9. Chats in your folders (by 5 Dec; new look 11 Dec).** Grouped into your Session Folders,
   with filters All, Active, Needs you and Drafts. Each chat has one status line in its colour.
 - **10. Chat view (by 5 Dec; steps folded and a cleaner top bar 11 Dec).** Messages with bold,

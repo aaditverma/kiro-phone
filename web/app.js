@@ -369,42 +369,27 @@ function decideFromList(p, decision, a, r) {
   }).catch(function () { a.disabled = r.disabled = false; showToast("Couldn't reach the Mac. Try again."); });
 }
 
-// Approve all (17 Dec, his pick B): on the Needs you line while 2 or more commands wait. A tap does
-// nothing, so a slip can't approve them all: you hold it for a moment while it fills, and it then allows
-// the commands the list showed when the finger went down, each the way its own tick would. One that
-// arrives meanwhile keeps waiting for its own tick. While the finger is on it the list waits to rebuild,
-// so the button stays under the finger.
-var HOLD_ALL_MS = 900;
-var holdAll = null;   // a hold in progress: { btn, timer, dirty }
+// Approve all (17 Dec): on the Needs you line while 2 or more commands wait, the same size and amber as
+// the Needs you chip. One tap allows the commands the list showed when the finger went down, each the way
+// its own tick would; one that arrives meanwhile keeps waiting for its own tick. Like the ticks, a click
+// counts only if the finger went down on this button: the list rebuilds under the finger every few
+// seconds, so a press on a tick never lands here, and a press here never lands on a tick.
+var ALL_PID = "approve-all";
+var allPress = null;   // { ids, at }: the commands shown when the finger went down on Approve all
 function approveAllButton(cmds) {
-  var b = text("button", "sec-all");
+  var b = text("button", "chip needs has sec-all", "Approve all");
   var ids = cmds.map(function (p) { return p.id; });
-  b.appendChild(text("span", "sec-all-fill"));
-  b.appendChild(text("span", "sec-all-text", "Hold to approve all"));
-  b.setAttribute("aria-label", "Hold to approve all " + ids.length + " commands");
-  function end() {
-    if (!holdAll || holdAll.btn !== b) return;
-    clearTimeout(holdAll.timer);
-    var dirty = holdAll.dirty;
-    holdAll = null;
-    b.classList.remove("holding");
-    if (dirty && openId === null) renderList(lastData);
-  }
-  b.addEventListener("pointerdown", function (e) {
-    if ((e && e.button) || holdAll || b.disabled) return;
-    b.classList.add("holding");
-    holdAll = { btn: b, dirty: false, timer: setTimeout(function () {
-      holdAll = null;
-      b.classList.remove("holding");
-      b.disabled = true;
-      try { if (navigator.vibrate) navigator.vibrate(15); } catch (err) {}
-      approveAll(ids);
-    }, HOLD_ALL_MS) };
-  });
-  b.addEventListener("pointerup", end);
-  b.addEventListener("pointercancel", end);
-  b.addEventListener("pointerleave", end);
-  b.oncontextmenu = function (e) { if (e && e.preventDefault) e.preventDefault(); };
+  b.setAttribute("data-pid", ALL_PID);
+  b.setAttribute("aria-label", "Approve all " + ids.length + " commands");
+  b.addEventListener("pointerdown", function () { allPress = { ids: ids, at: Date.now() }; });
+  b.onclick = function (e) {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (b.disabled || pressedElsewhere(ALL_PID)) return;
+    var use = allPress && Date.now() - allPress.at < 10000 ? allPress.ids : ids;   // the list may have rebuilt meanwhile
+    allPress = null;
+    b.disabled = true;
+    approveAll(use);
+  };
   return b;
 }
 function approveAll(ids) {
@@ -949,7 +934,7 @@ function renderHome(data) {
   var used = {};
   if (n.cmds.length || n.others.length) {
     var needsHead = secHead("Needs you", "needs");
-    if (n.cmds.length >= 2) needsHead.appendChild(approveAllButton(n.cmds));
+    if (n.cmds.length >= 2) { needsHead.className += " has-all"; needsHead.appendChild(approveAllButton(n.cmds)); }
     frag.appendChild(needsHead);
     n.cmds.forEach(function (p) { frag.appendChild(waitCard(p)); });
     n.others.forEach(function (c) { frag.appendChild(makeCard(c)); });
@@ -1009,7 +994,6 @@ function renderNeeds(chats) {
 }
 
 function renderList(data) {
-  if (holdAll) { holdAll.dirty = true; return; }   // a finger is holding Approve all: rebuild once it lifts
   var chats = data.chats || [];
   countdowns = [];
   renderChips(chats);
