@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The 11 Dec batch, server side: a waiting command's countdown and workspace name, New reply
-(green until the chat is opened on the phone), drafts kept on the Mac, and screenshots sent
-with a message; and Kiro's own files in a shape the code doesn't know. Its own port, token,
+(green until the chat is opened on the phone), drafts kept on the Mac, and screenshots and
+documents (PDF, Word, text) sent with a message; and Kiro's own files in a shape the code doesn't know. Its own port, token,
 sessions folder and state files; nothing real is touched."""
 import json
 import os
@@ -80,6 +80,7 @@ env = os.environ.copy()
 env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KIRO_PHONE_CAFFEINATE="",
            KIRO_PHONE_SESSIONS=sessions, KIRO_PHONE_PORT=PORT, KIRO_PHONE_PROMPT_WAIT="4",
            KIRO_PHONE_PROMPT_OFFER="1.5", KIRO_PHONE_BRIDGE_FRESH="3", KIRO_PHONE_UPLOAD_MAX="4000",
+           KIRO_PHONE_DOC_MAX="20000", KIRO_PHONE_PDF_TOOL=os.path.join(tmp, "pdf_text"),
            KIRO_PHONE_LAYOUT=os.path.join(tmp, "layout.json"))
 srv = None
 
@@ -319,8 +320,10 @@ def part_upload():
     s3, r3 = upload("a1", WEBP, "x.webp")
     check("JPG and WebP are taken, named by what they are", s2 == 200 and s3 == 200 and
           r2.get("path", "").endswith(".jpg") and r3.get("path", "").endswith(".webp"), (s2, r2, s3, r3))
+    before = sorted(os.listdir(up))
     s, r = upload("a1", b"%PDF-1.7 not yet", "statement.pdf")
-    check("a PDF is refused for now", s == 400 and "PNG" in (r.get("error") or ""), (s, r))
+    check("a PDF the Mac can't read is refused, in plain words", s == 400 and "can't be read" in (r.get("error") or ""), (s, r))
+    check("...and nothing of it stays on the Mac", sorted(os.listdir(up)) == before, sorted(set(os.listdir(up)) - set(before)))
     s, r = upload("a1", PNG + b"\0" * 5000)
     check("a picture over the limit is refused", s == 413, (s, r))
     s, r = req("POST", "/api/upload?chat=sess_nope", raw=PNG, headers={"Content-Type": "application/octet-stream"})
@@ -558,6 +561,66 @@ def part_two_sends():
     set_used_today(10)
 
 
+# ---- 4b. documents sent with a message (FEATURES #2, 17 Dec) ----
+def part_documents():
+    sys.path.insert(0, os.path.join(APP, "tests"))
+    from doc_samples import tiny_pdf, tiny_docx
+    check("prompting ready for the documents test", prompting_ready())
+    up = os.path.join(projA, ".kiro-phone-uploads")
+    s, r = upload("a1", tiny_pdf("Refunds within 30 days"), "Q3 report.pdf")
+    pdf = r.get("path") or ""
+    check("a PDF is saved, named as on the phone", s == 200 and r.get("kind") == "pdf" and pdf.endswith(" Q3 report.pdf")
+          and os.path.isfile(os.path.join(projA, pdf)), (s, r))
+    copy = os.path.join(projA, r.get("text") or "-")
+    check("...with a text copy beside it", r.get("text") == pdf + ".txt" and os.path.isfile(copy), r)
+    words = open(copy).read() if os.path.isfile(copy) else ""
+    check("...that has the page's words, under its page number", "--- page 1 ---" in words and "Refunds within 30 days" in words, words[:200])
+    check("...and the PDF's page count", r.get("pages") == 1, r)
+    check("both are private to you (0600)", all(os.path.isfile(p) and stat.S_IMODE(os.stat(p).st_mode) == 0o600
+                                               for p in (os.path.join(projA, pdf), copy)))
+    s, r = upload("a1", tiny_pdf(), "scan.pdf")
+    pics = sorted(n for n in os.listdir(up) if n.endswith(".png") and " scan-page-" in n)
+    scan = open(os.path.join(projA, r["text"])).read() if r.get("text") else ""
+    check("a page with no text (a scan) is saved as a picture beside it", s == 200 and len(pics) == 1, (s, r, pics))
+    check("...and the text copy names that picture", bool(pics) and pics[0] in scan, scan[:200])
+    s, r = upload("a1", tiny_docx("Section 3: the refund window"), "Terms.docx")
+    word = r.get("path") or ""
+    wcopy = os.path.join(projA, r.get("text") or "-")
+    check("a Word file is saved, with a text copy of its words", s == 200 and r.get("kind") == "word" and word.endswith(".docx")
+          and os.path.isfile(wcopy) and "the refund window" in open(wcopy).read(), (s, r))
+    s, r = upload("a1", b"# Notes\n\nCheck the login page.\n", "notes.md")
+    md = r.get("path") or ""
+    check("a text file is saved as it is, with no copy", s == 200 and r.get("kind") == "text" and md.endswith(" notes.md")
+          and "text" not in r, (s, r))
+    s, r = upload("a1", PNG, "photo.pdf")
+    check("a picture named .pdf is saved as the picture it is", s == 200 and r.get("kind") == "picture"
+          and (r.get("path") or "").endswith(".png"), (s, r))
+    for data, fname, why in ((b"PK\x03\x04" + b"\0" * 100, "sheet.xlsx", "a zip that isn't a Word file"),
+                             (b"hello\x00world", "notes.txt", "a text file with NUL bytes in it"),
+                             (b"\xff\xfe\xfa", "notes.txt", "a text file that isn't UTF-8"),
+                             (b"just words", "notes", "a file with no kind in its name"),
+                             (tiny_docx("x")[:300], "cut.docx", "a Word file cut short")):
+        n0 = len(os.listdir(up))
+        s, r = upload("a1", data, fname)
+        check("refused: " + why + ", and nothing stays", s == 400 and len(os.listdir(up)) == n0, (s, r))
+    s, r = upload("a1", b"a" * 20001, "big.txt")
+    check("a document over its limit is refused", s == 413 and "file" in (r.get("error") or ""), (s, r))
+    s, r = upload("a1", PNG + b"\0" * 5000)
+    check("a picture over its own, smaller limit is still refused as a picture", s == 413 and "picture" in (r.get("error") or ""), (s, r))
+    s, r, handed = send("a1", "what does section 3 say?", [pdf, word, md])
+    check("the message with three documents is sent", s == 200 and r.get("ok") is True, (s, r))
+    check("...naming each PDF and Word file with its text copy", bool(handed)
+          and ("- %s (read its text copy: %s.txt)" % (pdf, pdf)) in handed
+          and ("- %s (read its text copy: %s.txt)" % (word, word)) in handed, handed)
+    check("...and a text file just by its path", ("- " + md) in (handed or "").split("\n"), handed)
+    s, r, _ = send("a1", "x", [pdf, word, md, pdf])
+    check("4 files are refused: 3 at most", s == 400 and "3 files at most" in (r.get("error") or ""), (s, r))
+    os.remove(wcopy)
+    s, r, handed = send("a1", "and now?", [word])
+    check("a Word file whose copy is gone is named by itself", s == 200 and (handed or "").rstrip().endswith("- " + word), handed)
+    req("POST", "/api/prompting", {"project": keyA, "on": False})
+
+
 #@@MORE_PARTS@@
 
 try:
@@ -566,6 +629,7 @@ try:
     part_new_reply()
     part_drafts()
     part_upload()
+    part_documents()
     part_odd_files()
     part_activity_label()
     part_card_text()

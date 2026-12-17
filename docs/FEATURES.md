@@ -7,7 +7,6 @@ in [TIMELINE.md](TIMELINE.md).
 | # | Feature | State | Date |
 |---|---|---|---|
 | 1 | Accept or reject Kiro's file reviews from the phone | Next | 10 Dec |
-| 2 | PDFs and other documents with a message | Next | 11 Dec |
 | 3 | Every approval on the phone, not just commands | Needs your decision | 7 Dec |
 | 5 | A licence for the code | Tabled | 11 Dec |
 | 6 | New chats from the phone | Later | 11 Dec |
@@ -46,6 +45,8 @@ in [TIMELINE.md](TIMELINE.md).
 | 43 | "Sent to laptop" when the phone's time runs out | Built | 14 Dec |
 | 44 | "Interrupted": a chat Kiro gave up on, in red | Built | 15 Dec |
 | 45 | Other workspaces' new replies, in the side menu | Built | 15 Dec |
+| 2 | PDFs and other documents with a message | Built | 17 Dec |
+| 46 | Voice prompts, after WhatsApp | Built | 17 Dec |
 | 31 | Renaming chats from the phone | Not doing | 7 Dec |
 | 32 | Allow / Reject on the alert itself | Not doing | 7 Dec |
 | 33 | ngrok for the tunnel on this Mac | Not doing | 7 Dec |
@@ -62,11 +63,6 @@ in [TIMELINE.md](TIMELINE.md).
   first, with no diff view.
 - **First:** check how Kiro records a finished review, and that an add-on can accept for one chat.
 - **Meanwhile:** Autopilot ("Accept file changes") in chats you leave running skips the review.
-
-### 2. PDFs and other documents with a message (since 11 Dec)
-- **Now:** screenshots go with a message (22); PDFs don't.
-- **Next:** the + button takes PDFs too, saved and named the same way. First check that a chat
-  can read a PDF it's given.
 
 ## Needs your decision
 
@@ -223,7 +219,7 @@ in [TIMELINE.md](TIMELINE.md).
   be quite perfect").** A stop button on a Working chat's card (since 14 Dec its square is about
   10 px in the 28 px circle, was 4 px: "the square gotta be bigger"), and in the chat the round button
   turns into a grey stop while Kiro works, with the same 10 px square since 14 Dec, was 8 px
-  (holding it still adds pictures). One tap stops it, like
+  (holding it does nothing). One tap stops it, like
   the laptop's Stop, and the chat then shows "Stopped". It needs Prompting on and the bridge from
   13 Dec in the Kiro window that has the chat open. The 11 Dec ideas for stopping everything at
   once (block every step of a chat, every approval off in one tap, cut off other networks) aren't
@@ -245,7 +241,25 @@ in [TIMELINE.md](TIMELINE.md).
 - **22. Screenshots with a message (11 Dec; steadier 12 Dec).** Up to 3 PNG, JPG or WebP files,
   saved in the chat's workspace and named in the message. Since 12 Dec the page keeps its own copy
   of each picture from the moment it's attached, and an upload whose connection drops is tried once
-  more by itself. Not yet tried with Native Alpha's file picker.
+  more by itself. Not yet tried with Native Alpha's file picker. Since 17 Dec pictures come from the
+  paperclip's sheet (2): holding the round button records your voice instead (46).
+- **2. Documents with a message (17 Dec; you asked 16 Dec, picked from the renders and said "i like
+  the blue let's start implementing").** A paperclip inside the message box opens Document, Photos
+  and Camera. PDF, Word (.docx, .doc, .rtf) and text files go with a message: 3 files at most with
+  pictures, 20 MB each (pictures stay at 10 MB). A document waits as a chip with its kind on a grey
+  page ("4 pages · 1.2 MB" for a PDF), and shows in the chat by its name. The Mac saves each PDF and
+  Word file with a text copy beside it, made with macOS's own tools, and the message names the copy,
+  because Kiro can't open PDF or Word files itself; a PDF page with no text (a scan) is saved as a
+  picture. A document waiting counts as a draft ("Draft: 1 file").
+- **46. Voice into words (17 Dec; blue, not red: "red feels wrong because thats for interrupted
+  texts").** With nothing to send, the round button is the mic. Hold it and talk: the box turns
+  blue, with a dot, the time and your words as you say them. Let go and the words wait in the box,
+  its edge blue, for you to check and send. Slide left to cancel, or up to lock it and talk with
+  your hands free, then tap it to finish. A quick tap says "Hold to talk." The phone's own speech
+  recognition (Chrome's, the same as voice typing) turns speech into words, two minutes at a time.
+  Only on the tunnel's https address: Chrome doesn't let a page use the mic on the home address
+  (http), where the round button is a greyed arrow until you type. Not tried yet on the phone
+  itself, nor in Native Alpha.
 
 **Alerts**
 - **23. Phone alerts (7 Dec; checked on the phone 8 Dec).** Through ntfy, the moment a command

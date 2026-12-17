@@ -215,6 +215,40 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   tickC2.onclick({ stopPropagation() {} }); await flush();
   check("a refresh of the same command under the finger doesn't lose the tap", decides() === d1 + 1 && (posts.filter((p) => p.url === "/api/decide").pop() || {}).body.id === "pC");
   await new Promise((r) => setTimeout(r, 10));
+
+  // 2c. Approve all, on the Needs you line: only while 2 or more commands wait; a tap does nothing; a hold
+  // allows the commands shown when the finger went down, and one that arrives meanwhile keeps waiting
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const P = (id, command) => ({ id, command, ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 120 });
+  const needsHead = () => find(byId.list, "sec-head").find((e) => e.className === "sec-head needs");
+  const allBtn = () => (needsHead() ? find(needsHead(), "sec-all")[0] || null : null);
+  PENDING = [P("pE", "echo e")];
+  ctx.pollState(); ctx.pollList(); await flush();
+  check("one command waiting: no Approve all", !!needsHead() && !allBtn(), needsHead() && needsHead().textContent);
+  PENDING = [P("pE", "echo e"), P("pF", "echo f")];
+  ctx.pollState(); ctx.pollList(); await flush();
+  const ab = allBtn();
+  check("two waiting: \"Hold to approve all\" on the amber Needs you line", !!ab && needsHead().className === "sec-head needs"
+        && ab.textContent === "Hold to approve all", needsHead() && needsHead().textContent);
+  const e0 = decides();
+  ab.fire("click"); if (ab.onclick) ab.onclick({}); await flush();
+  check("a tap on it approves nothing", decides() === e0);
+  ab.fire("pointerdown"); await wait(300); ab.fire("pointerup"); await wait(800);
+  check("lifting before it fills approves nothing, and it empties again", decides() === e0 && !ab.classList.contains("holding"), ab.className);
+  ab.fire("pointerdown");
+  check("holding it: it fills", ab.classList.contains("holding"), ab.className);
+  PENDING = PENDING.concat([P("pG", "echo g")]);           // a third command arrives while the finger is down
+  ctx.pollState(); ctx.pollList(); await flush();
+  check("...the list doesn't rebuild under the finger", allBtn() === ab && find(byId.list, "wcard").length === 2, find(byId.list, "wcard").length);
+  await wait(950);
+  ab.fire("pointerup"); await flush();
+  const allowed = posts.filter((p) => p.url === "/api/decide").slice(e0);
+  check("held until full: it allows the two commands it showed", allowed.length === 2 && allowed.every((p) => p.body.decision === "allow")
+        && allowed.map((p) => p.body.id).sort().join() === "pE,pF", JSON.stringify(allowed.map((p) => p.body)));
+  check("...not the one that arrived meanwhile: it keeps waiting, on its own", PENDING.length === 1 && PENDING[0].id === "pG"
+        && find(byId.list, "wcard").length === 1 && !allBtn(), JSON.stringify(PENDING.map((p) => p.id)));
+  PENDING = [];
+  ctx.pollState(); ctx.pollList(); await flush();
   // extra time (the away timer): more than 3 minutes left shows the number; the bar starts at 3 minutes
   PENDING = [{ id: "pD", command: "echo away", ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 600 }];
   ctx.pollState(); ctx.pollList(); await flush();
@@ -270,10 +304,10 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
 
   // 5. screenshots: picked, shown above the box, uploaded first, then named in the message
   const png = { name: "Screenshot 1.png", type: "image/png", size: 412000 };
-  const pdf = { name: "statement.pdf", type: "application/pdf", size: 1000 };
-  byId["attach-input"].files = [png, pdf];
+  const zip = { name: "logs.zip", type: "application/zip", size: 1000 };   // PDFs can go since 17 Dec: box_check.js
+  byId["attach-input"].files = [png, zip];
   byId["attach-input"].fire("change"); await flush();
-  check("a PDF is turned away for now", byId["toast-msg"].textContent.indexOf("PNG, JPG or WebP") >= 0, byId["toast-msg"].textContent);
+  check("a kind that can't be sent is turned away", byId["toast-msg"].textContent === "Only pictures, PDFs, Word and text files.", byId["toast-msg"].textContent);
   check("the screenshot sits above the box", byId["attach-chips"].hidden === false && find(byId["attach-chips"], "achip-name")[0].textContent === "Screenshot 1.png"
         && find(byId["attach-chips"], "achip-size")[0].textContent === "402 KB", byId["attach-chips"].hidden);
   check("Send works with just a picture", byId["compose-send"].disabled === false);

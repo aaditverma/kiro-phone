@@ -155,13 +155,27 @@
   <button id="toast-undo" class="toast-undo">Undo</button>
 </div>
 
-<!-- send a message (and screenshots) to the open chat, where Prompting is on -->
+<!-- send a message (with pictures, documents, or words you say) to the open chat, where Prompting is on -->
+<div id="att-scrim" class="att-scrim" hidden></div>
 <section id="composer" class="composer" hidden aria-label="Send a message to this chat">
   <div id="attach-chips" class="attach-chips" hidden></div>
+  <div id="att-sheet" class="att-sheet" role="dialog" aria-label="Attach" hidden>
+    <button id="att-doc" class="att-opt" type="button"><span class="att-ic doc" aria-hidden="true"><span class="adoc-ic" data-ext="PDF"></span></span>Document</button>
+    <button id="att-photos" class="att-opt" type="button"><span class="att-ic photos" aria-hidden="true"></span>Photos</button>
+    <button id="att-camera" class="att-opt" type="button"><span class="att-ic camera" aria-hidden="true"></span>Camera</button>
+  </div>
+  <button id="rec-hint" class="rec-hint" type="button" hidden>&lsaquo;&nbsp; Slide left to cancel</button>
+  <div id="rec-lock" class="rec-lock" aria-hidden="true" hidden></div>
   <div id="compose-box" class="compose-box">
     <input id="attach-input" class="attach-input" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden />
-    <textarea id="compose-text" class="compose-text" rows="1" maxlength="4000" placeholder="Message this chat" aria-label="Message"></textarea>
-    <button id="compose-send" class="compose-send add" aria-label="Add pictures" disabled></button>
+    <input id="doc-input" class="attach-input" type="file" accept="application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/rtf,text/rtf,text/*,application/json,.pdf,.doc,.docx,.rtf,.txt,.md,.csv,.json" multiple hidden />
+    <input id="cam-input" class="attach-input" type="file" accept="image/*" capture="environment" hidden />
+    <div class="compose-field">
+      <textarea id="compose-text" class="compose-text" rows="1" maxlength="4000" placeholder="Message this chat" aria-label="Message"></textarea>
+      <div id="rec-bar" class="rec-bar" hidden><span class="rec-dot" aria-hidden="true"></span><span id="rec-time" class="rec-time">0:00</span><span id="rec-words" class="rec-words"><span id="rec-said"></span></span></div>
+      <button id="clip" class="clip" type="button" aria-label="Attach a file" aria-haspopup="dialog" aria-controls="att-sheet"></button>
+    </div>
+    <button id="compose-send" class="compose-send idle" aria-label="Send" disabled></button>
   </div>
   <div id="compose-note" class="compose-note" hidden>
     <div id="compose-note-main" class="cn-main"></div>

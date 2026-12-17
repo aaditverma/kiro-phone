@@ -95,7 +95,8 @@ function shortAgo(s) { s = String(s || ""); return s === "just now" ? "now" : s.
 // to go with no words yet count too ("1 picture"): they live in this page, so only this phone knows of them.
 function picsOf(id) {
   var list = (id === openId) ? attachments : (attachmentsBy[id] || []);
-  return list.length ? list.length + (list.length === 1 ? " picture" : " pictures") : null;
+  var pics = list.every(function (a) { return (a.kind || kindOf(a.name)) !== "doc"; });
+  return list.length ? list.length + (pics ? (list.length === 1 ? " picture" : " pictures") : (list.length === 1 ? " file" : " files")) : null;
 }
 function draftOf(c) { return c.draft || (!draftsOnMac && drafts[c.id] && drafts[c.id].trim() ? oneLine(drafts[c.id], 80) : null) || picsOf(c.id) || null; }
 
@@ -248,7 +249,8 @@ function enterSelect(it) {
   if (selEl) { selEl.classList.remove("sel"); selEl = null; }   // holding another message: only one blue ring
   var mine = it.who !== "kiro";
   if (el("msa-restore")) el("msa-restore").hidden = !(mine && lastControl && lastControl.canRestore);
-  selMsg = { id: it.id, text: mine ? splitAttached(it.text || "").text : String(it.text || ""), mine: mine };
+  var parts = mine ? splitAttached(it.text || "") : null;   // your words, and the pictures they came with
+  selMsg = { id: it.id, text: mine ? parts.text : String(it.text || ""), mine: mine, pics: mine ? parts.paths : [] };
   reselect();
   el("msg-actions").hidden = false;
 }
@@ -277,10 +279,18 @@ function closeRestore() {
 
 function doRestore() {
   if (!selMsg || openId === null) return;
-  var id = openId, mid = selMsg.id, txt = selMsg.text || "";
+  var id = openId, mid = selMsg.id, txt = selMsg.text || "", pics = selMsg.pics || [];
   el("restore-go").disabled = el("restore-cancel").disabled = true;
   post("/api/restore", { chatId: id, messageId: mid }).then(function () {
     exitSelect();   // closes the sheet and clears the selection
+    if (openId === id && pics.length) {
+      // its pictures go back in the box too. They're still saved on the Mac, so Send names them again
+      // without sending them up a second time.
+      clearAttachments();
+      attachments = pics.slice(0, 3).map(function (p) { return { file: null, name: picName(p), size: 0, url: null, saved: { chat: id, path: p } }; });
+      picsAt[id] = Date.now() / 1000;
+      renderAttachments();
+    }
     if (openId === id) {
       el("compose-text").value = txt;        // your words go back in the box, as on the laptop
       drafts[id] = txt;
@@ -357,6 +367,64 @@ function decideFromList(p, decision, a, r) {
     pollState();
     pollList();
   }).catch(function () { a.disabled = r.disabled = false; showToast("Couldn't reach the Mac. Try again."); });
+}
+
+// Approve all (17 Dec, his pick B): on the Needs you line while 2 or more commands wait. A tap does
+// nothing, so a slip can't approve them all: you hold it for a moment while it fills, and it then allows
+// the commands the list showed when the finger went down, each the way its own tick would. One that
+// arrives meanwhile keeps waiting for its own tick. While the finger is on it the list waits to rebuild,
+// so the button stays under the finger.
+var HOLD_ALL_MS = 900;
+var holdAll = null;   // a hold in progress: { btn, timer, dirty }
+function approveAllButton(cmds) {
+  var b = text("button", "sec-all");
+  var ids = cmds.map(function (p) { return p.id; });
+  b.appendChild(text("span", "sec-all-fill"));
+  b.appendChild(text("span", "sec-all-text", "Hold to approve all"));
+  b.setAttribute("aria-label", "Hold to approve all " + ids.length + " commands");
+  function end() {
+    if (!holdAll || holdAll.btn !== b) return;
+    clearTimeout(holdAll.timer);
+    var dirty = holdAll.dirty;
+    holdAll = null;
+    b.classList.remove("holding");
+    if (dirty && openId === null) renderList(lastData);
+  }
+  b.addEventListener("pointerdown", function (e) {
+    if ((e && e.button) || holdAll || b.disabled) return;
+    b.classList.add("holding");
+    holdAll = { btn: b, dirty: false, timer: setTimeout(function () {
+      holdAll = null;
+      b.classList.remove("holding");
+      b.disabled = true;
+      try { if (navigator.vibrate) navigator.vibrate(15); } catch (err) {}
+      approveAll(ids);
+    }, HOLD_ALL_MS) };
+  });
+  b.addEventListener("pointerup", end);
+  b.addEventListener("pointercancel", end);
+  b.addEventListener("pointerleave", end);
+  b.oncontextmenu = function (e) { if (e && e.preventDefault) e.preventDefault(); };
+  return b;
+}
+function approveAll(ids) {
+  var still = {};
+  pending.forEach(function (p) { still[p.id] = true; });
+  var go = ids.filter(function (id) { return still[id] && !decidedIds[id]; });   // answered or gone meanwhile: left alone
+  go.forEach(function (id) { decidedIds[id] = true; });
+  Promise.all(go.map(function (id) {
+    return post("/api/decide", { id: id, decision: "allow" })
+      .then(function (res) { return !(res && res.ok === false); }, function () { delete decidedIds[id]; return null; });
+  })).then(function (rs) {
+    var done = {};
+    go.forEach(function (id, i) { if (rs[i] !== null) done[id] = true; });
+    pending = pending.filter(function (x) { return !done[x.id]; });
+    if (rs.indexOf(null) >= 0) showToast("Couldn't reach the Mac. Try again.");
+    else if (rs.indexOf(false) >= 0) showToast("Some had already moved to the laptop.");
+    if (openId === null) renderList(lastData);
+    pollState();
+    pollList();
+  });
 }
 
 function tick() {
@@ -880,7 +948,9 @@ function renderHome(data) {
   var n = needsItems(chats);
   var used = {};
   if (n.cmds.length || n.others.length) {
-    frag.appendChild(secHead("Needs you", "needs"));
+    var needsHead = secHead("Needs you", "needs");
+    if (n.cmds.length >= 2) needsHead.appendChild(approveAllButton(n.cmds));
+    frag.appendChild(needsHead);
     n.cmds.forEach(function (p) { frag.appendChild(waitCard(p)); });
     n.others.forEach(function (c) { frag.appendChild(makeCard(c)); });
     chats.forEach(function (c) { if (n.withCmd[c.id] || c.state === "waiting") used[c.id] = true; });
@@ -939,6 +1009,7 @@ function renderNeeds(chats) {
 }
 
 function renderList(data) {
+  if (holdAll) { holdAll.dirty = true; return; }   // a finger is holding Approve all: rebuild once it lifts
   var chats = data.chats || [];
   countdowns = [];
   renderChips(chats);
@@ -1005,7 +1076,7 @@ function setComposing(on) {
 function renderComposer(s) {
   var box = el("composer");
   if (openId === null || !s || s.show === "none" || !s.show) {
-    box.hidden = true; setComposing(false); return;
+    box.hidden = true; setComposing(false); talkEnd(); closeAttachSheet(); return;
   }
   lastSend = s;
   box.hidden = false; setComposing(true);
@@ -1014,6 +1085,7 @@ function renderComposer(s) {
   el("compose-box").hidden = note;
   el("attach-chips").hidden = note || !attachments.length;
   if (note) {
+    talkEnd(); closeAttachSheet();
     el("compose-note-main").textContent = s.note || "";
     el("compose-note-sub").textContent = s.sub || "";
     el("compose-note-cmd").hidden = !s.cmd;
@@ -1027,28 +1099,65 @@ function renderComposer(s) {
 function updateSendButton() {
   var b = el("compose-send");
   var t = el("compose-text");
-  // While Kiro is working (and Stop is possible), the round button is a grey Stop. A hold still
-  // opens the picture picker, as always; a tap stops the chat.
+  if (talk) return;   // while you talk it's the big blue button, until you let go
+  // While Kiro is working (and Stop is possible), the round button is a grey Stop; a tap stops the chat.
   if (lastControl && lastControl.canStop) {
     b.className = "compose-send cstop";
     b.setAttribute("data-mode", "stop");
     b.setAttribute("aria-label", "Stop");
     b.textContent = "";
     b.disabled = stopping;
-    t.className = "compose-text";
+    boxEdge(t, false);
     return;
   }
   var typed = (t.value || "").trim().length > 0;
-  // Otherwise one round button: a plus (add pictures) while there's nothing to send, an arrow (send) once there is.
+  // Otherwise one round button, as in WhatsApp: the mic while there's nothing to send (a greyed arrow where the
+  // phone won't let a page listen: the home address is http), an arrow (send) once there is.
   var ready = typed || attachments.length > 0;
-  b.disabled = sending || (ready ? (!lastSend || !lastSend.can) : attachments.length >= 3);
-  b.className = "compose-send " + (sending ? "busy" : ready ? "ready" : "add");
-  b.setAttribute("data-mode", sending ? "busy" : ready ? "ready" : "add");
+  var mode = sending ? "busy" : ready ? "ready" : canTalk() ? "mic" : "idle";
+  b.disabled = sending || (ready ? (!lastSend || !lastSend.can) : mode !== "mic");
+  b.className = "compose-send " + mode;
+  b.setAttribute("data-mode", mode);
   b.textContent = sending ? "\u2026" : "";
-  b.setAttribute("aria-label", ready ? "Send. Hold to add pictures" : "Add pictures");
-  t.className = "compose-text" + (draftWasSaved && typed ? " draft" : "");
+  b.setAttribute("aria-label", mode === "mic" ? "Hold to talk" : "Send");
+  boxEdge(t, typed);
 }
+// The box's edge: violet for a draft you left, blue for words you said, until the box is emptied. It keeps
+// "tall" (set by growBox), which used to be dropped here.
+function boxEdge(t, typed) {
+  var draft = draftWasSaved && typed, heard = !draft && typed && heardIn != null && heardIn === openId;
+  var tall = !!(t.classList && t.classList.contains("tall"));
+  t.className = "compose-text" + (tall ? " tall" : "") + (draft ? " draft" : heard ? " heard" : "");
+}
+// Chrome lets a page listen only on a secure address (the tunnel's https; the home address is plain http)
+function canTalk() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition) && window.isSecureContext === true; }
 
+// Documents (FEATURES #2): PDF, Word and text files go up like pictures; the Mac keeps a text copy Kiro can read.
+var DOC_EXT = ["pdf", "docx", "doc", "rtf", "txt", "md", "markdown", "csv", "tsv", "json", "log", "xml", "yaml", "yml", "html", "htm"];
+var PIC_MAX = 10 * 1024 * 1024, DOC_MAX = 20 * 1024 * 1024;
+function extOf(name) { var m = /\.([A-Za-z0-9]+)$/.exec(String(name || "")); return m ? m[1].toLowerCase() : ""; }
+// "picture", "doc", or null (it can't be sent): from the file's type, or from a name alone (a sent message)
+function kindOf(name, type) {
+  if (/^image\/(png|jpeg|webp)$/.test(type || "")) return "picture";
+  var x = extOf(name);
+  if (!type && /^(png|jpe?g|webp)$/.test(x)) return "picture";
+  return DOC_EXT.indexOf(x) >= 0 ? "doc" : null;
+}
+function docIcon(name) {   // a page with the file's kind on it (PDF, DOCX, TXT)
+  var s = text("span", "adoc-ic");
+  s.setAttribute("aria-hidden", "true");
+  s.setAttribute("data-ext", extOf(name).toUpperCase().slice(0, 4));
+  return s;
+}
+function pagesLabel(a) { return a.pages ? a.pages + (a.pages === 1 ? " page \u00B7 " : " pages \u00B7 ") : ""; }
+// A PDF's pages, counted from its page objects; 0 when they're packed away where this can't see them
+function countPages(buf) {
+  try {
+    if (typeof TextDecoder === "undefined") return 0;
+    var m = new TextDecoder("latin1").decode(new Uint8Array(buf)).match(/\/Type\s*\/Page(?![A-Za-z])/g);
+    return m ? m.length : 0;
+  } catch (e) { return 0; }
+}
 function sizeLabel(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
 function dropUrl(a) { try { if (a.url && window.URL && window.URL.revokeObjectURL) window.URL.revokeObjectURL(a.url); } catch (e) {} }
 
@@ -1056,12 +1165,14 @@ function renderAttachments() {
   var box = el("attach-chips");
   box.innerHTML = "";
   attachments.forEach(function (a, i) {
-    var c = text("div", "achip");
-    if (a.url) { var img = document.createElement("img"); img.src = a.url; img.alt = ""; c.appendChild(img); }
+    var doc = (a.kind || kindOf(a.name)) === "doc";
+    var c = text("div", "achip" + (doc ? " adoc" : ""));
+    if (doc) c.appendChild(docIcon(a.name));
+    else if (a.url) { var img = document.createElement("img"); img.src = a.url; img.alt = ""; c.appendChild(img); }
     else c.appendChild(text("span", "athumb"));
     var t = text("div", "achip-text");
     t.appendChild(text("span", "achip-name", a.name));
-    t.appendChild(text("span", "achip-size", sizeLabel(a.size)));
+    if (a.size) t.appendChild(text("span", "achip-size", pagesLabel(a) + sizeLabel(a.size)));   // a restored one: its size isn't known here
     c.appendChild(t);
     var x = text("button", "achip-x");
     x.setAttribute("aria-label", "Remove " + a.name);
@@ -1112,23 +1223,28 @@ function syncComposerHeight() {
 
 function addAttachments(files) {
   (files || []).forEach(function (f) {
-    if (attachments.length >= 3) { showToast("3 pictures at most in one message."); return; }
-    if (!/^image\/(png|jpeg|webp)$/.test(f.type || "")) { showToast("Only screenshots and photos (PNG, JPG or WebP) for now."); return; }
-    if (f.size > 10 * 1024 * 1024) { showToast("That picture is over 10 MB."); return; }
-    var url = null;
-    try { url = window.URL && window.URL.createObjectURL ? window.URL.createObjectURL(f) : null; } catch (e) {}
-    var a = { file: f, name: f.name || "screenshot", size: f.size || 0, url: url };
+    if (attachments.length >= 3) { showToast("3 files at most in one message."); return; }
+    var kind = kindOf(f.name, f.type);
+    if (!kind) { showToast("Only pictures, PDFs, Word and text files."); return; }
+    if (kind === "picture" && f.size > PIC_MAX) { showToast("That picture is over 10 MB."); return; }
+    if (kind === "doc" && f.size > DOC_MAX) { showToast("That file is over 20 MB."); return; }
+    var url = null;   // a picture's preview; a document shows its kind instead
+    if (kind === "picture") { try { url = window.URL && window.URL.createObjectURL ? window.URL.createObjectURL(f) : null; } catch (e) {} }
+    var a = { file: f, kind: kind, name: f.name || (kind === "doc" ? "document" : "screenshot"), size: f.size || 0, url: url };
     attachments.push(a);
     if (openId !== null) picsAt[openId] = Date.now() / 1000;
     // A copy in the page straight away, so sending doesn't need the phone to read the file again later
     // (a screenshot still being saved, or the picker's access lapsing, makes that fail before anything
     // reaches the Mac). A picture that can't be read even now comes off with a note.
     if (f.arrayBuffer && typeof Blob !== "undefined") {
-      a.reading = f.arrayBuffer().then(function (buf) { a.copy = new Blob([buf], { type: f.type }); }, function () {
+      a.reading = f.arrayBuffer().then(function (buf) {
+        a.copy = new Blob([buf], { type: f.type });
+        if (kind === "doc" && extOf(a.name) === "pdf" && (a.pages = countPages(buf))) renderAttachments();
+      }, function () {
         dropUrl(a);
         attachments = attachments.filter(function (x) { return x !== a; });
         renderAttachments(); updateSendButton();
-        showToast("Couldn't read that picture. Attach it again.");
+        showToast(kind === "doc" ? "Couldn't read that file. Attach it again." : "Couldn't read that picture. Attach it again.");
       });
     }
   });
@@ -1150,7 +1266,8 @@ function uploadAll(id) {
         return Promise.resolve(a.reading).then(function () {
           return fetch("/api/upload?chat=" + encodeURIComponent(id), {
             method: "POST", credentials: "same-origin", body: a.copy || a.file,
-            headers: { "Content-Type": a.file.type || "application/octet-stream", "X-File-Name": encodeURIComponent(a.name) },
+            // a document goes as plain bytes: text/plain is a type the Mac turns away (any page could send it)
+            headers: { "Content-Type": (a.kind === "doc" ? "" : a.file.type) || "application/octet-stream", "X-File-Name": encodeURIComponent(a.name) },
           });
         }).catch(function (e) {
           if (tries < 1 || !e || e.name !== "TypeError") throw e;
@@ -1207,13 +1324,20 @@ function sendMessage() {
     (lastData.chats || []).forEach(function (c) { if (c.id === id) c.draft = null; });
     clearAttachments();
     delete attachmentsBy[id];
-    if (openId === id) { el("compose-text").value = ""; growBox(); }
+    if (openId === id) { el("compose-text").value = ""; heardIn = null; growBox(); }
     if (openId === id) { lastSend = Object.assign({}, lastSend, { can: false }); renderComposer(lastSend); }
     pollDetail(); pollState();
   }).catch(function (e) {
     sending = false;
     // The Mac says a picture it was sent is gone ("Attach it again"): send them all up afresh next time.
-    if (e && /Attach/.test(e.message || "")) attachments.forEach(function (a) { a.saved = null; });
+    // A restored picture has no copy on the phone to send, so it comes off the box.
+    if (e && /Attach/.test(e.message || "")) {
+      if (openId === id) {
+        attachments = attachments.filter(function (a) { return !!(a.file || a.copy); });
+        renderAttachments(); updateSendButton();
+      }
+      attachments.forEach(function (a) { a.saved = null; });
+    }
     showToast(friendly(e, "Couldn't send it. Try again."));
     if (openId === id) renderComposer(lastSend);
     pollDetail();
@@ -1223,13 +1347,15 @@ function sendMessage() {
 // ---- the chat's messages: a turn's steps fold into one line; approvals stay in view ----
 
 var ATTACHED = "Attached from my phone (in this workspace; open them with your file reader):";
+// files: the pictures' names as the chat shows them; paths: where the Mac saved them (".kiro-phone-uploads/…")
+function picName(p) { return p.replace(/^\.kiro-phone-uploads\//, "").replace(/^\d{4}-\d{2}-\d{2} \d{6} /, ""); }
 function splitAttached(s) {
   var i = s.indexOf(ATTACHED);
-  if (i < 0) return { text: s, files: [] };
-  var files = s.slice(i + ATTACHED.length).split("\n")
-    .map(function (l) { return l.replace(/^\s*-\s*/, "").trim(); }).filter(Boolean)
-    .map(function (p) { return p.replace(/^\.kiro-phone-uploads\//, "").replace(/^\d{4}-\d{2}-\d{2} \d{6} /, ""); });
-  return { text: s.slice(0, i).replace(/\s+$/, ""), files: files };
+  if (i < 0) return { text: s, files: [], paths: [] };
+  var lines = s.slice(i + ATTACHED.length).split("\n")
+    .map(function (l) { return l.replace(/^\s*-\s*/, "").replace(/\s*\(read its text copy: [^)]*\)\s*$/, "").trim(); }).filter(Boolean);
+  return { text: s.slice(0, i).replace(/\s+$/, ""), files: lines.map(picName),
+           paths: lines.filter(function (p) { return /^\.kiro-phone-uploads\/[^\/\\]+\.(png|jpg|webp)$/.test(p) || (/^\.kiro-phone-uploads\/[^\/\\]+$/.test(p) && kindOf(p) === "doc"); }) };
 }
 
 function isApproval(it) { return it.who === "act" && /^asked to approve /.test(it.text || ""); }
@@ -1269,7 +1395,11 @@ function messageEl(it) {
     }
     if (parts.files.length) {
       var fl = text("div", "msg-files");
-      parts.files.forEach(function (f) { var c = text("div", "mfile"); c.appendChild(text("span", null, f)); fl.appendChild(c); });
+      parts.files.forEach(function (f) {
+        var doc = kindOf(f) === "doc", c = text("div", "mfile" + (doc ? " doc" : ""));
+        if (doc) c.appendChild(docIcon(f));
+        c.appendChild(text("span", null, f)); fl.appendChild(c);
+      });
       m.appendChild(fl);
     }
   } else if (isApproval(it)) {
@@ -1343,7 +1473,7 @@ function onPop() {
   if (top === "viewer") closeViewer(true);
   else if (top === "list") closeRendersList(true);
 }
-function closeOverlays() { closeViewer(); closeRendersList(); }
+function closeOverlays() { closeViewer(); closeRendersList(); closeAttachSheet(); talkEnd(); }
 
 function renderCard(r) {
   var openable = r.kind === "picture" || r.kind === "writeup";
@@ -1658,7 +1788,7 @@ function openDetail(id) {
   openSteps = new Set();
   renderDetail.curId = null;
   lastSend = null; lastDetail = null;
-  draftWasSaved = false;
+  draftWasSaved = false; heardIn = null;
   restoreAttachments(id);
   // drafts kept on the Mac fill the box when the chat arrives; an older server: this phone's copy
   el("compose-text").value = draftsOnMac ? "" : (drafts[id] || "");
@@ -2097,49 +2227,189 @@ el("pr-switch").onclick = function () {
     renderFooter(); pollState(); if (openId !== null) pollDetail();
   }).catch(function () { pollState(); });
 };
-el("compose-text").addEventListener("input", function () {
+// Typing, or words you said going in: kept as the chat's draft a second after the last change.
+function boxChanged() {
   if (openId === null) return;
   var id = openId, val = el("compose-text").value || "";
   drafts[id] = val;
   growBox();
-  if (!val.trim()) draftWasSaved = false;   // emptied: the draft is gone, the box isn't violet
+  if (!val.trim()) { draftWasSaved = false; heardIn = null; }   // emptied: the draft is gone, the box isn't violet (or blue)
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(function () { draftTimer = null; saveDraftNow(id, val); }, 1000);
   updateSendButton();
-});
+}
+el("compose-text").addEventListener("input", boxChanged);
 // the box changes height on its own too (a note instead of the box, text wrapping, the keyboard)
 if (typeof ResizeObserver !== "undefined" && el("composer") && el("composer").nodeType === 1) new ResizeObserver(syncComposerHeight).observe(el("composer"));
 if (window.addEventListener) window.addEventListener("resize", syncComposerHeight);
 if (window.visualViewport) window.visualViewport.addEventListener("resize", syncComposerHeight);
 
-function openPicker() {
-  if (sending || attachments.length >= 3) { if (attachments.length >= 3) showToast("3 pictures at most in one message."); return; }
-  if (el("attach-input").click) el("attach-input").click();
+// The paperclip's sheet (FEATURES #2): Document, Photos, Camera. Each opens the phone's own picker.
+var sheetOpen = false;
+function pick(id) {
+  closeAttachSheet();
+  if (sending || attachments.length >= 3) { if (attachments.length >= 3) showToast("3 files at most in one message."); return; }
+  if (el(id).click) el(id).click();
 }
-// Tap: add pictures when there is nothing to send, otherwise send. Holding the button half a second opens the
-// picture picker (a hold never sends).
+function openPicker() { pick("attach-input"); }
+function openAttachSheet() { if (talk) return; sheetOpen = true; el("att-sheet").hidden = false; el("att-scrim").hidden = false; }
+function closeAttachSheet() { sheetOpen = false; el("att-sheet").hidden = true; el("att-scrim").hidden = true; }
+el("clip").onclick = function () { if (sheetOpen) closeAttachSheet(); else openAttachSheet(); };
+el("att-scrim").onclick = closeAttachSheet;
+el("att-doc").onclick = function () { pick("doc-input"); };
+el("att-photos").onclick = openPicker;
+el("att-camera").onclick = function () { pick("cam-input"); };
+
+// ---- voice into words (FEATURES #46): hold the mic and talk, let go, and the words wait in the box ----
+// The phone's own speech recognition (Chrome's Web Speech API, the service behind voice typing).
+var talk = null;      // while you talk: { rec, kept, now, locked, done, t0, cap, tick, ends }
+var heardIn = null;   // the chat whose box holds words you said (its edge stays blue)
+var TALK_HOLD_MS = 200, TALK_CANCEL_PX = 90, TALK_LOCK_PX = 70, TALK_MAX_MS = 120000, TALK_END_MS = 1500;
+// Chrome on Android can send again, longer, what it already sent: keep the longer one, not both
+function joinHeard(a, b) {
+  a = String(a || "").trim(); b = String(b || "").trim();
+  if (!a || !b) return a || b;
+  return b.toLowerCase().indexOf(a.toLowerCase()) === 0 ? b : a + " " + b;
+}
+function heardText(results) {
+  var out = "";
+  for (var i = 0; i < (results ? results.length : 0); i++) out = joinHeard(out, results[i] && results[i][0] ? results[i][0].transcript : "");
+  return out;
+}
+function clockOf(ms) { var s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
+function talkLook() {   // the box while you talk: blue edge, dot, time, your words; the hint and the lock above
+  var on = !!talk, locked = on && talk.locked, b = el("compose-send"), hint = el("rec-hint");
+  if (el("composer").classList) el("composer").classList.toggle("rec", on);
+  el("rec-bar").hidden = !on; hint.hidden = !on; el("rec-lock").hidden = !on || locked;
+  hint.className = "rec-hint" + (locked ? " cancel" : "");
+  hint.textContent = locked ? "Cancel" : "\u2039\u00A0 Slide left to cancel";
+  hint.style.transform = "";
+  if (!on) { el("rec-said").textContent = ""; el("rec-time").textContent = "0:00"; return; }
+  b.className = "compose-send rec" + (locked ? " locked" : "");
+  b.setAttribute("data-mode", "rec");
+  b.setAttribute("aria-label", locked ? "Done talking" : "Talking. Let go when you're done");
+  b.disabled = false;
+}
+function talkShow() {
+  if (!talk) return;
+  var said = el("rec-said"), w = el("rec-words");
+  said.textContent = joinHeard(talk.kept, talk.now);
+  if (w.classList) w.classList.toggle("long", said.offsetWidth > w.clientWidth);
+}
+function talkStart() {
+  var R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (talk || !R || openId === null) return;
+  var rec;
+  try { rec = new R(); } catch (e) { return; }
+  var me = talk = { rec: rec, kept: "", now: "", locked: false, done: false, t0: Date.now(), cap: null, tick: null, ends: [] };
+  rec.continuous = true; rec.interimResults = true;
+  try { if (navigator.language) rec.lang = navigator.language; } catch (e) {}
+  rec.onresult = function (e) { if (talk === me) { me.now = heardText(e && e.results); talkShow(); } };
+  rec.onerror = function (e) {
+    if (talk !== me) return;
+    var why = e && e.error;
+    if (why === "not-allowed" || why === "service-not-allowed") { talkEnd(); showToast("The phone didn't let this page use the mic."); }
+    else if (why === "audio-capture") { talkEnd(); showToast("No mic was found on the phone."); }
+    else if (why === "network") { talkFinish(); showToast("Voice needs the internet. Try again."); }
+  };
+  rec.onend = function () {   // Chrome stops after a pause; while you still hold (or it's locked), it listens on
+    if (talk !== me) return;
+    me.kept = joinHeard(me.kept, me.now); me.now = "";
+    var now = Date.now();
+    me.ends = me.ends.filter(function (x) { return now - x < 2000; }).concat([now]);
+    if (me.done || me.ends.length > 3) { talkFinish(); return; }   // done, or it keeps stopping at once
+    try { rec.start(); } catch (e) { talkFinish(); }
+  };
+  try { rec.start(); } catch (e) { talk = null; return; }
+  try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {}
+  closeAttachSheet();
+  var t = el("compose-text"); if (t.blur) t.blur();
+  talkLook();
+  me.cap = setTimeout(function () { if (talk === me) talkStop(); }, TALK_MAX_MS);
+  me.tick = setInterval(function () { if (talk === me) el("rec-time").textContent = clockOf(Date.now() - me.t0); }, 500);
+}
+function talkStop() {   // let go (or the locked mic tapped, or two minutes up): the last words, then the box
+  var me = talk;
+  if (!me || me.done) return;
+  me.done = true;
+  try { me.rec.stop(); } catch (e) { talkFinish(); return; }
+  setTimeout(function () { if (talk === me) talkFinish(); }, TALK_END_MS);   // no last word from the phone: keep what came
+}
+function talkFinish() {
+  var me = talk;
+  if (!me) return;
+  var said = joinHeard(me.kept, me.now);
+  talkEnd();
+  if (!said || openId === null) return;
+  var t = el("compose-text"), was = (t.value || "").replace(/\s+$/, "");
+  t.value = ((was ? was + " " : "") + said).slice(0, 4000);
+  heardIn = openId;
+  boxChanged();
+}
+function talkEnd() {   // nothing listens any more; the box as it was
+  var me = talk;
+  if (!me) return;
+  talk = null;
+  clearTimeout(me.cap); clearInterval(me.tick);
+  try { me.rec.onresult = me.rec.onerror = me.rec.onend = null; me.rec.abort(); } catch (e) {}
+  talkLook();
+  updateSendButton();
+}
+function talkCancel() { if (!talk) return; talkEnd(); try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {} }
+// The round button. A tap sends, or stops the chat while it works. With nothing to send it's the mic: hold it and
+// talk, let go and the words wait in the box; slide left to cancel, or up to lock it (then tap it when you're
+// done). A quick tap only says to hold it. A hold never sends.
 (function () {
-  var b = el("compose-send"), holdTimer = null, held = false;
+  var b = el("compose-send"), holdTimer = null, held = false, x0 = 0, y0 = 0;
   function stop() { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } }
-  b.addEventListener("pointerdown", function () {
+  b.addEventListener("pointerdown", function (e) {
+    e = e || {};
     held = false; stop();
-    holdTimer = setTimeout(function () { holdTimer = null; held = true; try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {} openPicker(); }, 500);
+    x0 = e.clientX || 0; y0 = e.clientY || 0;
+    var mode = b.getAttribute("data-mode");
+    if (mode === "rec") return;   // locked: this tap finishes
+    if (mode === "mic") {
+      try { if (b.setPointerCapture && e.pointerId != null) b.setPointerCapture(e.pointerId); } catch (err) {}
+      holdTimer = setTimeout(function () { holdTimer = null; held = true; talkStart(); }, TALK_HOLD_MS);
+      return;
+    }
+    holdTimer = setTimeout(function () { holdTimer = null; held = true; }, 500);
   });
-  b.addEventListener("pointerup", stop);
-  b.addEventListener("pointercancel", stop);
-  b.addEventListener("pointerleave", stop);
+  b.addEventListener("pointermove", function (e) {
+    if (!talk || talk.locked || !e) return;
+    var dx = (e.clientX || 0) - x0, dy = (e.clientY || 0) - y0;
+    if (dx < -TALK_CANCEL_PX) { held = true; talkCancel(); return; }
+    if (dy < -TALK_LOCK_PX) {
+      held = true; talk.locked = true; talkLook();
+      try { if (navigator.vibrate) navigator.vibrate(15); } catch (err) {}
+      return;
+    }
+    el("rec-hint").style.transform = dx < 0 ? "translateX(" + Math.round(dx / 2) + "px)" : "";
+  });
+  function up() {
+    var quick = !!holdTimer && b.getAttribute("data-mode") === "mic";
+    stop();
+    if (talk && !talk.locked) { held = true; talkStop(); return; }
+    if (quick) { held = true; showToast("Hold to talk."); }
+  }
+  b.addEventListener("pointerup", up);
+  b.addEventListener("pointercancel", up);
   b.addEventListener("contextmenu", function (e) { if (e && e.preventDefault) e.preventDefault(); });
   b.onclick = function () {
     if (held) { held = false; return; }
     var mode = b.getAttribute("data-mode");
+    if (mode === "rec") { talkStop(); return; }
     if (mode === "stop") { if (openId !== null) stopChat(openId, b); return; }
-    if (mode === "add") openPicker(); else sendMessage();
+    if (mode === "ready") sendMessage();
   };
 })();
-el("attach-input").addEventListener("change", function () {
-  var input = el("attach-input");
-  addAttachments(Array.prototype.slice.call(input.files || []));
-  input.value = "";
+el("rec-hint").onclick = function () { if (talk && talk.locked) talkCancel(); };
+["attach-input", "doc-input", "cam-input"].forEach(function (id) {
+  el(id).addEventListener("change", function () {
+    var input = el(id);
+    addAttachments(Array.prototype.slice.call(input.files || []));
+    input.value = "";
+  });
 });
 el("hbtn").onclick = openControls;
 if (window.addEventListener) window.addEventListener("scroll", onScroll, { passive: true });

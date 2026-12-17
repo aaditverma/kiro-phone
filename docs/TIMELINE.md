@@ -304,10 +304,19 @@ they were noted. "Now → next" at the bottom is where things stand.
   takes the whole reply. A tap on a held message, Kiro's or yours, lets it go, and only one message
   is ringed at a time.
 
+### Phase 30: documents and voice in the message box (17 Dec)
+- A paperclip inside the message box opens Document, Photos and Camera. PDF, Word and text files go
+  with a message, and the Mac saves a text copy of each PDF and Word file for Kiro, made with
+  macOS's own tools; a scanned page is saved as a picture.
+- With nothing to send, the round button is the mic: hold it and talk, let go and the words wait in
+  the box to be checked and sent. Slide left to cancel, up to lock. It's blue while it listens, not
+  red, which means Interrupted. Only on the tunnel's https address, where Chrome allows the mic.
+
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making
-  folders, phone alerts, drafts, sending prompts with screenshots, and stopping and restoring chats
-  work on the home Wi-Fi, on the phone's hotspot and, through the quick tunnel, from any network.
+  folders, phone alerts, drafts, sending prompts with screenshots, documents or your voice, and
+  stopping and restoring chats work on the home Wi-Fi, on the phone's hotspot and, through the
+  quick tunnel, from any network.
   Anyone can set it up on their own Mac with `./setup`, and add folders with `./setup --folders`.
-- **Next:** PDFs with a message, and accepting Kiro's file-change reviews from the phone.
+- **Next:** accepting Kiro's file-change reviews from the phone.
 - **Later:** new chats from the phone.

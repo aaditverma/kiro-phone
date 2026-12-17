@@ -52,6 +52,7 @@ TESTS = [
     ("open_check.js", "an alert's link opens its chat in the right workspace, sheet up"),
     ("renders_check.js", "phone screens: render cards, picture button and list, viewer (swipe, zoom, Save), back gesture"),
     ("upload_check.js", "pictures: copied into the page when attached, a dropped upload tried once more, plain words"),
+    ("box_check.js", "message box: the paperclip's sheet, documents, voice into words (hold, slide to cancel or lock)"),
     ("away_check.js", "phone screens: the away timer's row, the clock by the dots, Away until 12:24, long countdowns"),
     ("copy_check.js", "phone screens: a copy button on code blocks (https, http, fallback), which wrap instead of scrolling"),
     ("key_format_check.js", "key screen: a hyphen after every four characters as you type"),

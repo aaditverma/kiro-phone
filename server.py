@@ -22,6 +22,7 @@ import hashlib
 import html
 import hmac
 import http.server
+import io
 import json
 import math
 import os
@@ -42,6 +43,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 import zlib
 from datetime import datetime, timezone
 from urllib.parse import urlparse, parse_qs, quote, unquote
@@ -831,14 +833,27 @@ def draft_preview(d):
     return " ".join(str(d.get("text") or "").split())[:80] if isinstance(d, dict) else None
 
 
-# Screenshots sent with a message from the phone. Kiro's prompt command takes text only, but its
-# chats open pictures with their file reader, so a picture is saved inside the chat's own
-# workspace (reading outside it would ask on the laptop), in a folder git leaves out, and the
-# message names it. PNG, JPEG or WebP only, told by their first bytes; 10 MB at most.
+# Screenshots and documents sent with a message from the phone. Kiro's prompt command takes text
+# only, but its chats open pictures and text files with their file reader, so a file is saved
+# inside the chat's own workspace (reading outside it would ask on the laptop), in a folder git
+# leaves out, and the message names it. Pictures: PNG, JPEG or WebP, told by their first bytes,
+# 10 MB at most. Documents: PDF, Word (.docx, .doc, .rtf) and text files, 20 MB at most. Kiro
+# can't open a PDF or a Word file, so the Mac saves a text copy beside it (<file>.txt, made with
+# macOS's own PDFKit and textutil) and the message names that too.
 UPLOAD_DIR = ".kiro-phone-uploads"
 UPLOAD_MAX = int(os.environ.get("KIRO_PHONE_UPLOAD_MAX", str(10 * 1024 * 1024)))
+DOC_MAX = int(os.environ.get("KIRO_PHONE_DOC_MAX", str(20 * 1024 * 1024)))
 UPLOAD_FILES_MAX = 3
-_UPLOAD_PATH = re.compile(r"\.kiro-phone-uploads/[^/\\]+\.(png|jpg|webp)")
+DOC_TEXT = ("txt", "md", "markdown", "csv", "tsv", "json", "log", "xml", "yaml", "yml", "html", "htm")
+DOC_COPIED = ("pdf", "docx", "doc", "rtf")   # Kiro reads these through their text copy
+_UPLOAD_PATH = re.compile(r"\.kiro-phone-uploads/[^/\\]+\.(png|jpg|webp|%s)" % "|".join(DOC_COPIED + DOC_TEXT))
+# The PDF tool (tools/pdf_text.swift), built on this Mac the first time a PDF comes
+PDF_TOOL = os.environ.get("KIRO_PHONE_PDF_TOOL") or os.path.expanduser("~/Library/Caches/kiro-phone/pdf_text")
+_pdf_tool_lock = threading.Lock()
+
+
+class UploadTooBig(ValueError):
+    """A file over its kind's limit (a picture's is smaller than a document's)."""
 
 
 def sniff_image(data):
@@ -851,14 +866,103 @@ def sniff_image(data):
     return None
 
 
-def upload_name(raw):
+def sniff_upload(data, filename):
+    """What a file from the phone is: (extension, kind), kind picture, pdf, word or text; (None, None) if none.
+    Told by its first bytes; a text file by its name and by being UTF-8 with no NUL bytes."""
+    ext = sniff_image(data)
+    if ext:
+        return ext, "picture"
+    if data[:5] == b"%PDF-":
+        return "pdf", "pdf"
+    named = os.path.splitext(str(filename or ""))[1].lower().lstrip(".")
+    if data[:4] == b"PK\x03\x04":   # a .docx is a zip with word/document.xml in it
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                if "word/document.xml" in z.namelist():
+                    return "docx", "word"
+        except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+            pass
+        return None, None
+    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":   # an old .doc (and other Office files: only by name)
+        return ("doc", "word") if named == "doc" else (None, None)
+    if data[:5] == b"{\\rtf":
+        return "rtf", "word"
+    if named in DOC_TEXT and b"\x00" not in data:
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None, None
+        return named, "text"
+    return None, None
+
+
+def pdf_tool():
+    """The PDF tool, built with the Mac's own Swift compiler the first time it's needed and again when its
+    source changes; None if it can't be built (no Command Line Tools)."""
+    src = os.path.join(APP_DIR, "tools", "pdf_text.swift")
+    with _pdf_tool_lock:
+        try:
+            if os.path.getmtime(PDF_TOOL) >= os.path.getmtime(src):
+                return PDF_TOOL
+        except OSError:
+            pass
+        tmp = PDF_TOOL + ".new"
+        try:
+            os.makedirs(os.path.dirname(PDF_TOOL), exist_ok=True)
+            subprocess.run(["/usr/bin/xcrun", "swiftc", "-O", "-o", tmp, src], capture_output=True, timeout=180, check=True)
+            os.replace(tmp, PDF_TOOL)
+            return PDF_TOOL
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+
+def text_copy(path, kind):
+    """A text copy of a PDF or Word file beside it (<file>.txt), for Kiro, which can't open those itself; a PDF
+    page with no text is saved as a picture beside it too. Returns (the copy's path, the PDF's pages or None).
+    Raises ValueError, leaving nothing of it behind, when the file can't be read."""
+    out, stem, d = path + ".txt", os.path.splitext(path)[0], os.path.dirname(path)
+    bad = "That PDF can't be read on the Mac." if kind == "pdf" else "That Word file can't be read on the Mac."
+    if os.path.lexists(out):
+        raise ValueError(bad)
+    pics = os.path.basename(stem) + "-page-"
+
+    def made():   # the copy, and a PDF's page pictures
+        return [os.path.basename(out)] + ([n for n in os.listdir(d) if n.startswith(pics) and n.endswith(".png")]
+                                          if kind == "pdf" else [])
+    try:
+        if kind == "pdf":
+            tool = pdf_tool()
+            r = subprocess.run([tool, path, out, stem], capture_output=True, text=True, timeout=120) if tool else None
+            if r is None or r.returncode != 0:
+                raise OSError("no text copy")
+            pages = int((r.stdout or "").strip() or "0")
+        else:
+            subprocess.run(["/usr/bin/textutil", "-convert", "txt", "-output", out, path],
+                           capture_output=True, timeout=60, check=True)
+            pages = None
+        if not os.path.isfile(out):
+            raise OSError("no text copy")
+        for n in made():
+            os.chmod(os.path.join(d, n), 0o600)   # private to you, like the file itself
+        return out, pages
+    except (OSError, ValueError, subprocess.SubprocessError):
+        try:
+            for n in made():
+                if os.path.lexists(os.path.join(d, n)):
+                    os.remove(os.path.join(d, n))
+        except OSError:
+            pass
+        raise ValueError(bad)
+
+
+def upload_name(raw, fallback="screenshot"):
     """A safe, readable name from the phone's file name: no folders, at most 50 characters, and no
     unbroken run of 20+ letters and digits (the chat view hides those as token-like)."""
     base = os.path.splitext(os.path.basename(str(raw or "").replace("\\", "/")))[0]
     base = re.sub(r"[^A-Za-z0-9 .-]+", " ", base)
     base = re.sub(r"([A-Za-z0-9.-]{20})(?=[A-Za-z0-9.-])", r"\1 ", base)
     base = " ".join(base.split()).strip(" .-")[:50].strip(" .-")
-    return base or "screenshot"
+    return base or fallback
 
 
 def upload_folder(c):
@@ -894,11 +998,15 @@ def save_upload(chat_id, filename, data):
     st = send_state(c)
     if st["show"] != "box":
         raise ValueError(st.get("note") or "This chat can't take a message from the phone.")
-    ext = sniff_image(data)
+    ext, kind = sniff_upload(data, filename)
     if not ext:
-        raise ValueError("Only screenshots and photos (PNG, JPG or WebP) can be sent for now.")
+        raise ValueError("Only pictures (PNG, JPG or WebP), PDFs, Word and text files can be sent.")
+    cap = UPLOAD_MAX if kind == "picture" else DOC_MAX
+    if len(data) > cap:
+        raise UploadTooBig(f"That {'picture' if kind == 'picture' else 'file'} is over {cap // (1024 * 1024)} MB.")
     d = upload_folder(c)
-    stamp, base = time.strftime("%Y-%m-%d %H%M%S"), upload_name(filename)
+    stamp = time.strftime("%Y-%m-%d %H%M%S")
+    base = upload_name(filename, "screenshot" if kind == "picture" else "document")
     name = f"{stamp} {base}.{ext}"
     for n in range(2, 60):
         try:   # O_EXCL: never overwrite, and never follow a link someone left at this name
@@ -907,26 +1015,44 @@ def save_upload(chat_id, filename, data):
         except FileExistsError:
             name = f"{stamp} {base} {n}.{ext}"
     else:
-        raise ValueError("Couldn't name the picture on the Mac.")
+        raise ValueError("Couldn't name the file on the Mac.")
     with os.fdopen(fd, "wb") as f:
         f.write(data)
-    return {"ok": True, "path": UPLOAD_DIR + "/" + name, "name": name, "size": len(data)}
+    r = {"ok": True, "path": UPLOAD_DIR + "/" + name, "name": name, "size": len(data), "kind": kind}
+    if kind in ("pdf", "word"):   # Kiro reads the text copy; a file it can't be made of isn't kept
+        full = os.path.join(d, name)
+        try:
+            copy, pages = text_copy(full, kind)
+        except ValueError:
+            try:
+                os.remove(full)
+            except OSError:
+                pass
+            raise
+        r["text"] = UPLOAD_DIR + "/" + os.path.basename(copy)
+        if pages is not None:
+            r["pages"] = pages
+    return r
 
 
 def attached_text(c, files):
-    """The lines that tell the chat which pictures came with the message."""
+    """The lines that tell the chat which pictures and documents came with the message. A PDF or Word file
+    is named with its text copy, which is what Kiro can read."""
     files = files if isinstance(files, list) else []
     if len(files) > UPLOAD_FILES_MAX:
-        raise ValueError(f"{UPLOAD_FILES_MAX} pictures at most in one message.")
+        raise ValueError(f"{UPLOAD_FILES_MAX} files at most in one message.")
     if files and not c.get("projPath"):
         raise ValueError("This chat has no workspace folder on the Mac.")
     paths = []
     for f in files:
         f = str(f or "")
         if not _UPLOAD_PATH.fullmatch(f) or ".." in f:
-            raise ValueError("Attach the pictures again.")
+            raise ValueError("Attach the files again.")
         if not os.path.isfile(os.path.join(c["projPath"] or "", f)):
-            raise ValueError("A picture went missing on the Mac. Attach it again.")
+            raise ValueError("A file went missing on the Mac. Attach it again.")
+        copy = f + ".txt"
+        if f.rsplit(".", 1)[-1] in DOC_COPIED and os.path.isfile(os.path.join(c["projPath"] or "", copy)):
+            f = f"{f} (read its text copy: {copy})"
         paths.append(f)
     if not paths:
         return ""
@@ -3441,16 +3567,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return {}
 
     def _upload(self):
-        """POST /api/upload?chat=<id>: one picture as the body, its name in X-File-Name."""
+        """POST /api/upload?chat=<id>: one picture or document as the body, its name in X-File-Name."""
         chat_id = parse_qs(urlparse(self.path).query).get("chat", [""])[0]
         try:
             n = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             n = 0
         if n <= 0:
-            return self._send(400, json.dumps({"error": "No picture came through."}))
-        if n > UPLOAD_MAX:
-            if n <= 4 * UPLOAD_MAX:   # read it off the line so the phone gets the answer
+            return self._send(400, json.dumps({"error": "Nothing came through."}))
+        limit = max(UPLOAD_MAX, DOC_MAX)   # a picture's own, smaller limit is checked once it's known to be one
+        if n > limit:
+            if n <= 4 * limit:   # read it off the line so the phone gets the answer
                 left = n
                 while left > 0:
                     got = self.rfile.read(min(65536, left))
@@ -3458,14 +3585,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         break
                     left -= len(got)
             self.close_connection = True
-            return self._send(413, json.dumps({"error": f"That picture is over {UPLOAD_MAX // (1024 * 1024)} MB."}))
+            return self._send(413, json.dumps({"error": f"That file is over {limit // (1024 * 1024)} MB."}))
         data = self.rfile.read(n)
         try:
             r = save_upload(chat_id, unquote(self.headers.get("X-File-Name", "") or ""), data)
+        except UploadTooBig as e:
+            return self._send(413, json.dumps({"error": str(e)}))
         except ValueError as e:
             return self._send(400, json.dumps({"error": str(e)}))
         except OSError:
-            return self._send(500, json.dumps({"error": "Couldn't save the picture on the Mac."}))
+            return self._send(500, json.dumps({"error": "Couldn't save the file on the Mac."}))
         return self._send(200, json.dumps(r))
 
     def _send(self, code, body, ctype="application/json", extra=None):
@@ -3681,7 +3810,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(403, json.dumps({"ok": False, "error": "That isn't your sign-in token."}))
         if not self._token_ok():
             return self._send(401, json.dumps({"error": "unauthorized"}))
-        if path == "/api/upload":   # a picture's raw bytes, not JSON
+        if path == "/api/upload":   # a picture's or a document's raw bytes, not JSON
             if self._locked_out():
                 return self._send(403, json.dumps({"error": "locked"}))
             return self._upload()
