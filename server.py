@@ -33,6 +33,7 @@ import select
 import shutil
 import signal
 import socket
+import plistlib
 import ssl
 import string
 import struct
@@ -146,11 +147,11 @@ NTFY_CAFILE = os.environ.get("KIRO_PHONE_NTFY_CAFILE") or os.path.join(_TEST_DIR
 QUIET_MIN = float(os.environ.get("KIRO_PHONE_QUIET_MIN", "20"))      # mid-turn and quiet this long: alert
 NOTIFY_POLL = float(os.environ.get("KIRO_PHONE_NOTIFY_POLL", "5"))   # seconds between checks of the chats
 # Every alert goes out at ntfy's normal priority, so the phone gives its standard short buzz, the same
-# as any other app (his ask, 13 Dec: "i just want a standard buzz buzz that's it"). ntfy plays 4 as one
+# as any other app (13 Dec). ntfy plays 4 as one
 # long buzz and 5 as very long ones; 4 and up also slide down over the screen, 3 doesn't.
 ALERT_PRIORITY = 3
 # A command waiting for you is one step up, so it slides down over the screen with one long buzz
-# (his call, 13 Dec, after the normal ones went unnoticed: "yeah just step it up once").
+# (13 Dec, after the normal ones went unnoticed).
 APPROVAL_PRIORITY = 4
 # Tapping an alert opens Chrome by name (not the phone's default browser).
 # "" opens the default browser instead.
@@ -472,17 +473,81 @@ def _read_session(folder):
             mtime = max(mtime, os.path.getmtime(f))
         except OSError:
             pass
+    status = text(data.get("status"), "idle")
+    stranded = stranded_end(status, mtime)
     return {
         "id": text(data.get("id"), os.path.basename(folder)),
         "title": text(data.get("title"), "Untitled chat"),
         "description": text(data.get("description"), ""),
-        "status": text(data.get("status"), "idle"),
+        "status": "idle" if stranded else status,
+        "stranded": stranded,   # Kiro quit mid-turn: not working, whatever session.json says
         "dir": folder,
         "messages": mj,
         "mtime": mtime,
         "projPath": path,
         "projKey": os.path.realpath(path).lower() if path else "(none)",
     }
+
+
+# Kiro quitting mid-turn (17 Dec). A chat Kiro was working on when the app quit (Cmd+Q, a crash, an update)
+# keeps "in_progress" in its session.json, because nothing was left running to write the turn's end, and the
+# reopened Kiro shows it idle. Such a chat's files haven't changed since before Kiro last started (or Kiro
+# isn't running at all), so it can't be working: it shows as Interrupted, with Resume, like a turn Kiro gave
+# up on. A window reloaded on its own (the app still running) isn't caught this way.
+KIRO_EXE = ".app/Contents/MacOS/Kiro"
+_KIRO_LAUNCH = {"at": -1e9, "value": None}
+
+
+def kiro_launched():
+    """When the Kiro app last started (epoch seconds), 0 when it isn't running, None when that can't be
+    told. Read from ps at most every 10 s. Test servers see only KIRO_PHONE_KIRO_STARTED, never the real Kiro."""
+    env = os.environ.get("KIRO_PHONE_KIRO_STARTED")
+    if env is not None or _TEST_DIR:
+        try:
+            return float(env) if env else None
+        except ValueError:
+            return None
+    now = time.monotonic()
+    if now - _KIRO_LAUNCH["at"] < 10:
+        return _KIRO_LAUNCH["value"]
+    value = None
+    try:
+        out = subprocess.run(["/bin/ps", "-axo", "lstart=,comm="], capture_output=True, text=True, timeout=5,
+                             env={"LC_ALL": "C", "PATH": "/bin:/usr/bin"}).stdout
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        if lines:   # ps always lists itself: no lines at all means it couldn't tell
+            starts = []
+            for ln in lines:
+                if ln.endswith(KIRO_EXE):
+                    try:
+                        starts.append(time.mktime(time.strptime(ln[:24], "%a %b %d %H:%M:%S %Y")))
+                    except ValueError:
+                        pass
+            value = min(starts) if starts else 0.0   # two Kiro apps: the earlier one, so fewer chats count as left
+    except (OSError, subprocess.SubprocessError):
+        value = None
+    _KIRO_LAUNCH.update(at=now, value=value)
+    return value
+
+
+def stranded_end(status, mtime):
+    """For a chat whose session.json says in_progress: a token for the turn Kiro left when it quit, or None
+    while it may really be working (or when Kiro's start can't be told)."""
+    if status != "in_progress":
+        return None
+    launched = kiro_launched()
+    if launched is None or (launched and mtime >= launched):
+        return None
+    return "quit|%.3f" % mtime
+
+
+def unstrand(c, s):
+    """A chat's turn summary, read as a turn Kiro gave up on when Kiro quit in the middle of it."""
+    if not c.get("stranded") or s.get("state") == "idle":
+        return s   # the log already shows the turn ended: only session.json's status was stale
+    s = dict(s)
+    s.update(state="idle", label=None, activity=None, stopped=False, interrupted=True, failedEnd=c["stranded"])
+    return s
 
 
 def all_chats():
@@ -573,14 +638,14 @@ def _chat_flags(c):
         key = None
     hit = _FLAGS.get(path)
     if key and hit and hit[0] == key:
-        return hit[1]
+        return unstrand(c, hit[1])   # Kiro quitting changes no file, so this is read after the cache
     raw = tail_raw(path)
     s = summarise_all(drop_reverted(raw))
     flags = {"state": s["state"], "finish": s["finish"], "failedEnd": s["failedEnd"], "last_ts": s["last_ts"],
              "revert": ends_with_revert(raw)}
     if key:
         _FLAGS[path] = (key, flags)
-    return flags
+    return unstrand(c, flags)
 
 
 NEWS_MAX = 20   # the most the side menu lists
@@ -647,6 +712,7 @@ def summarise_all(lines):
     finish = None   # the last turn that ended normally (New reply, until the phone opens the chat)
     last_stop = None   # why the last turn ended: "end_turn", "cancelled", "error", ...
     failed = None   # the last turn that Kiro gave up on (stopReason "error"): "Interrupted"
+    last_start = None   # the last turn's start: an archived chat that starts another comes out of the archive
     for line in lines:
         r = _chat_row(line)
         if r is None:
@@ -657,6 +723,7 @@ def summarise_all(lines):
             last_ts = ts
         if t == "turn_start":
             in_turn = True
+            last_start = row.get("id") or ts
             last_stop = None
         elif t == "turn_end":
             in_turn = False
@@ -692,7 +759,7 @@ def summarise_all(lines):
         state = "idle"
     preview = last_say or last_user or ""
     return {"label": label, "state": state, "preview": preview, "activity": current_activity,
-            "last_ts": last_ts, "finish": finish, "stopped": state == "idle" and last_stop == "cancelled",
+            "last_ts": last_ts, "last_start": last_start, "finish": finish, "stopped": state == "idle" and last_stop == "cancelled",
             # Kiro gave up mid-turn (its red dot): told apart from a Stop, which is "cancelled"
             "interrupted": state == "idle" and last_stop == "error",
             "failedEnd": failed if (state == "idle" and last_stop == "error") else None}
@@ -728,6 +795,8 @@ def _seen_load():
             _seen_save()
         if _interrupted_init(_SEEN):
             _seen_save()
+    if not _SEEN.get(STRAND_INIT) and _stranded_init(_SEEN):
+        _seen_save()
     return _SEEN
 
 
@@ -743,7 +812,7 @@ def mark_seen(chat_id, finish):
 
 def opened_on_phone(detail):
     """The phone opened this chat: its last reply is no longer a New reply. An Interrupted chat stays
-    red until it runs again (his rule, 15 Dec), so opening it doesn't touch that."""
+    red until it runs again (15 Dec), so opening it doesn't touch that."""
     mark_seen(detail["id"], detail.get("finish"))
 
 
@@ -754,8 +823,8 @@ def is_new_reply(chat_id, finish):
         return _seen_load().get(chat_id) != finish
 
 
-# Interrupted (Kiro gave up mid-turn): red until the chat runs again, even after the phone opens it (his
-# rule, 15 Dec: "it stays till we work on it"). The first time this ran, a chat interrupted more than a day
+# Interrupted (Kiro gave up mid-turn): red until the chat runs again, even after the phone opens it
+# (15 Dec). The first time this ran, a chat interrupted more than a day
 # earlier was put in seen.json, under "<chat id>#interrupted", so nothing old turned red. Until 15 Dec,
 # opening a chat on the phone put it there too.
 INT_KEY = "#interrupted"
@@ -775,6 +844,18 @@ def _interrupted_init(seen, chats=None):
     return True
 
 
+STRAND_INIT = "#stranded-init"
+def _stranded_init(seen, chats=None):
+    """The first time Kiro quitting is read (17 Dec): a chat Kiro left mid-turn more than a day ago counts as
+    seen, so nothing old turns red. Waits until Kiro's start can be told."""
+    if seen.get(STRAND_INIT) or kiro_launched() is None:
+        return False
+    cutoff = time.time() - 86400
+    for c in (chats if chats is not None else all_chats()):
+        if c.get("stranded") and c["mtime"] < cutoff:
+            seen[c["id"] + INT_KEY] = c["stranded"]
+    seen[STRAND_INIT] = 1
+    return True
 def is_interrupted(chat_id, failed_end):
     return bool(failed_end) and is_new_reply(chat_id + INT_KEY, failed_end)
 
@@ -1058,6 +1139,46 @@ def attached_text(c, files):
         return ""
     return ("Attached from my phone (in this workspace; open them with your file reader):\n"
             + "\n".join("- " + p for p in paths))
+
+
+# Skills a chat can use, for the / list in the phone's message box (FEATURES #47): Kiro's own folder
+# (~/.kiro/skills) and the chat's workspace's (.kiro/skills), each skill a folder with a SKILL.md. Names only.
+# The laptop sends a /skill as plain text and the chat loads the skill itself, so a message from the phone
+# that starts with /<name> runs it the same way.
+SKILLS_HOME = os.environ.get("KIRO_PHONE_SKILLS") or os.path.join(os.path.expanduser("~"), ".kiro", "skills")
+_SKILL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def skill_names(folder):
+    """The skills in one folder: each SKILL.md's name (its folder's name if it has none)."""
+    names = []
+    try:
+        entries = sorted(os.listdir(folder))
+    except OSError:
+        return names
+    for d in entries:
+        f = os.path.join(folder, d, "SKILL.md")
+        if not os.path.isfile(f):
+            continue
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4096)
+        except OSError:
+            continue
+        m = re.match(r"---\s*\n(.*?)\n---", head, re.S)
+        n = re.search(r"^name:\s*[\"']?([^\"'\n]+?)[\"']?\s*$", m.group(1), re.M) if m else None
+        name = n.group(1).strip() if n else d
+        if _SKILL_NAME.fullmatch(name):   # one Kiro could run as /name
+            names.append(name)
+    return names
+
+
+def skills_for(c):
+    """The names the / list offers in this chat, sorted, each once."""
+    names = set(skill_names(SKILLS_HOME))
+    if c.get("projPath"):
+        names.update(skill_names(os.path.join(c["projPath"], ".kiro", "skills")))
+    return sorted(names)
 
 
 SAFE_TOOL_LABELS = {
@@ -1345,6 +1466,111 @@ def undo_make_folder(chat_id, folder_id, prev_folder_id=None):
             "folderName": (back.get("name") or "Folder") if back else None, "removedFolder": removed}
 
 
+# Pinned and archived chats (21 Dec), on the phone only: kept on the Mac in phone-lists.json (private, git leaves
+# it out), never in Agent Focus or the Session Folders layout, so the laptop doesn't change. Archive Folder
+# archives the folder's chats at that moment, each marked with its folder, and Unarchive Folder brings those
+# back; a chat made in the folder later still shows. An archived chat that starts another turn comes out of the
+# archive by itself. A chat is pinned or archived, never both.
+LISTS_FILE = os.environ.get("KIRO_PHONE_LISTS") or os.path.join(_TEST_DIR or ROOT, "phone-lists.json")
+_LISTS_LOCK = threading.Lock()
+
+
+def _lists_read():
+    try:
+        d = json.load(open(LISTS_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    d = d if isinstance(d, dict) else {}
+    pins = d.get("pinned") if isinstance(d.get("pinned"), dict) else {}
+    arch = d.get("archived") if isinstance(d.get("archived"), dict) else {}
+    return {"pinned": {k: v for k, v in pins.items() if isinstance(k, str)},
+            "archived": {k: v for k, v in arch.items() if isinstance(k, str) and isinstance(v, dict)}}
+
+
+def _lists_write(d):
+    _atomic_write(LISTS_FILE, json.dumps(d) + "\n")
+    try:
+        os.chmod(LISTS_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def get_lists():
+    with _LISTS_LOCK:
+        return _lists_read()
+
+
+def _the_chat(chat_id):
+    c = next((x for x in all_chats() if x["id"] == chat_id), None) if chat_id else None
+    if c is None:
+        raise ValueError("That chat isn't on this Mac.")
+    return c
+
+
+def _turn_start(c):
+    return summarise_all(tail_raw(c["messages"])).get("last_start")
+
+
+def set_pinned(chat_id, on):
+    c = _the_chat(chat_id)
+    with _LISTS_LOCK:
+        d = _lists_read()
+        if on:
+            d["pinned"][c["id"]] = time.time()
+            d["archived"].pop(c["id"], None)
+        else:
+            d["pinned"].pop(c["id"], None)
+        _lists_write(d)
+    return {"ok": True, "chatId": c["id"], "pinned": bool(on)}
+
+
+def set_archived(chat_id, on):
+    c = _the_chat(chat_id)
+    start = _turn_start(c) if on else None
+    with _LISTS_LOCK:
+        d = _lists_read()
+        if on:
+            d["archived"][c["id"]] = {"at": time.time(), "start": start, "folder": None}
+            d["pinned"].pop(c["id"], None)
+        else:
+            d["archived"].pop(c["id"], None)
+        _lists_write(d)
+    return {"ok": True, "chatId": c["id"], "archived": bool(on)}
+
+
+def set_folder_archived(project, folder_id, on):
+    """Archive Folder: the folder's chats go to Archived, each marked with the folder. Unarchive Folder: those
+    come back. Returns how many moved."""
+    key = project if isinstance(project, str) and project else MAIN_KEY
+    folders, assigns = load_folders(key)
+    if not folder_id or folder_id not in {f["id"] for f in folders}:
+        raise ValueError("That folder no longer exists. Refresh and try again.")
+    mark = key + "|" + folder_id
+    if on:
+        chats = {c["id"]: c for c in project_chats(key)}
+        starts = {cid: _turn_start(chats[cid]) for cid, fid in assigns.items() if fid == folder_id and cid in chats}
+    with _LISTS_LOCK:
+        d = _lists_read()
+        if on:
+            moved = [cid for cid in starts if cid not in d["archived"]]
+            for cid in moved:
+                d["archived"][cid] = {"at": time.time(), "start": starts[cid], "folder": mark}
+                d["pinned"].pop(cid, None)
+        else:
+            moved = [cid for cid, a in d["archived"].items() if a.get("folder") == mark]
+            for cid in moved:
+                d["archived"].pop(cid, None)
+        _lists_write(d)
+    return {"ok": True, "folderId": folder_id, "archived": bool(on), "count": len(moved)}
+
+
+def _unarchive(ids):
+    with _LISTS_LOCK:
+        d = _lists_read()
+        if any(d["archived"].pop(cid, None) is not None for cid in list(ids)):
+            _lists_write(d)
+
+
 def chat_list(assigns=None, key=None):
     key = key or MAIN_KEY
     assigns = assigns or {}
@@ -1357,9 +1583,15 @@ def chat_list(assigns=None, key=None):
             need[c["id"]] = need.get(c["id"], 0) + 1
     items = []
     drafts = get_drafts()
+    lists = get_lists()
+    back = []   # archived chats that ran again: out of the archive
     for c in chats:
         raw = tail_raw(c["messages"])
-        s = summarise_all(drop_reverted(raw))
+        s = unstrand(c, summarise_all(drop_reverted(raw)))
+        a = lists["archived"].get(c["id"])
+        if a and s.get("last_start") and a.get("start") != s["last_start"]:
+            back.append(c["id"])
+            a = None
         label, state, preview, activity, last_ts = s["label"], s["state"], s["preview"], s["activity"], s["last_ts"]
         n = need.get(c["id"], 0)
         if n:  # a command from this chat is waiting on the phone -> needs you
@@ -1390,8 +1622,13 @@ def chat_list(assigns=None, key=None):
             "canStop": state == "working" and control_state(c)["canStop"],   # a Stop button on a working chat
             "draft": draft_preview(drafts.get(c["id"])),   # the start of the phone's draft, or None
             "draftAt": (drafts[c["id"]].get("at") if isinstance(drafts.get(c["id"]), dict) else None),
+            "pinned": c["id"] in lists["pinned"],   # on the phone only (21 Dec)
+            "archived": bool(a),
+            "archivedFolder": (a or {}).get("folder"),   # "<workspace>|<folder id>" when archived with its folder
             "sort": (parse_ts(last_ts).timestamp() if parse_ts(last_ts) else c["mtime"]),
         })
+    if back:
+        _unarchive(back)
     items.sort(key=lambda i: i["sort"], reverse=True)
     return items
 
@@ -1402,7 +1639,7 @@ def chat_list(assigns=None, key=None):
 # manifest.json, and a chat's text links one as ![title](kiro-artifact://<id>). The phone
 # gets a render only by its id (a UUID), only if a manifest of a chat it can see lists it,
 # and only from that chat's own folder. On the phone a render opens on its own, never
-# inside the message (his rule, 11 Dec).
+# inside the message (11 Dec).
 # ---------------------------------------------------------------------------
 
 ARTIFACTS = os.environ.get("KIRO_PHONE_ARTIFACTS") or (
@@ -1581,12 +1818,12 @@ def chat_detail(chat_id):
     sent = sent_times(target["id"])   # when prompts from the phone went into this chat
     with STATE.lock:
         lapsed_n = STATE.lapsed_n
-    cache_key = (mtime, len(sent), lapsed_n)
+    cache_key = (mtime, len(sent), lapsed_n, target.get("stranded"))
     cached = _detail_cache.get(chat_id)
     if cached and cached[0] == cache_key:
         return cached[1]
     lines = all_lines(target["messages"])
-    summ = summarise_all(lines)
+    summ = unstrand(target, summarise_all(lines))
     label, state, activity, last_ts = summ["label"], summ["state"], summ["activity"], summ["last_ts"]
     timeline = []
     si = 0
@@ -2899,12 +3136,12 @@ def _ntfy_context():
     ctx = ssl.create_default_context()
     if os.path.exists(NTFY_CAFILE):
         try:
-            ctx.load_verify_locations(NTFY_CAFILE)
+            ctx.load_verify_locations(cadata=_cafile_pems())   # without any the Mac is set never to trust
             # A company's inspection certificate can fail Python's extra-strict
             # format checks (on by default since 3.13) even though macOS accepts
             # it. The signature chain and the host name are still checked.
             ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
-        except (OSError, ssl.SSLError):
+        except (OSError, ValueError, ssl.SSLError):
             pass
     return ctx
 
@@ -3063,7 +3300,8 @@ def watch_once():
         rev = newest_revert_id(raw)
         w = WATCH.get(c["id"])
         if w is None:
-            WATCH[c["id"]] = {"end": m["end"], "prompts": set(m["prompts"]), "quiet": False, "revert": rev}
+            WATCH[c["id"]] = {"end": m["end"], "prompts": set(m["prompts"]), "quiet": False, "revert": rev,
+                              "stranded": c.get("stranded") if m["in_turn"] else None}
             continue
         if rev and rev != w.get("revert"):
             # a restore just happened on this chat. Its now-last finished turn is an older one, so
@@ -3082,10 +3320,15 @@ def watch_once():
             msg = finish_message(m, c.get("status"))
             if msg:
                 alert(alert_name(c), msg, ALERT_PRIORITY, c["id"], tags=["warning"] if m["stop"] == "error" else None)
-        if m["prompts"] - w["prompts"]:
+        # Kiro quit in the middle of this chat's turn: the same alert as a turn Kiro gave up on, once
+        left = c.get("stranded") if m["in_turn"] else None
+        if left and left != w.get("stranded"):
+            alert(alert_name(c), "Interrupted. Tap to open it.", ALERT_PRIORITY, c["id"], tags=["warning"])
+        w["stranded"] = left
+        if m["prompts"] - w["prompts"] and not left:
             alert(alert_name(c), "Waiting for an approval on the laptop.", ALERT_PRIORITY, c["id"])
         w["prompts"] = set(m["prompts"])
-        quiet = bool(m["in_turn"] and m["last_ts"]
+        quiet = bool(m["in_turn"] and m["last_ts"] and not left
                      and (now - m["last_ts"]).total_seconds() >= QUIET_MIN * 60)
         if quiet and not w["quiet"]:
             mins = max(1, int(round(QUIET_MIN)))
@@ -3102,7 +3345,91 @@ def _watch_loop():
             watch_once()
         except Exception:
             pass
+        try:
+            battery_watch()
+        except Exception:
+            pass
         time.sleep(NOTIFY_POLL)
+
+
+# The Mac's battery (18 Dec): on the Projects line of the phone's side menu, and an alert when it runs low on
+# battery, since a Mac that runs out can't be reached. Read with macOS's own pmset (no admin needed), at most
+# every 30 s. Test servers see only KIRO_PHONE_BATTERY (pmset's text), never the real battery.
+BATTERY_EVERY = 30
+BATTERY_LOW = (20, 10)   # an alert at each, once, on battery; again only after it's been plugged in
+_BATTERY = {"at": -1e9, "value": None}
+_BATTERY_ALERTED = set()
+
+
+def battery_left(mins):
+    if mins < 60:
+        return f"{mins} min left"
+    if mins < 120:
+        rest = mins - 60
+        return "1 h left" if rest < 5 else f"1 h {rest} min left"
+    return f"{round(mins / 60)} h left"
+
+
+def parse_battery(text):
+    """pmset -g batt's text as {pct, onBattery, charging, minutes, label}, or None for a Mac with no battery
+    (or text of a shape this code doesn't know)."""
+    t = text if isinstance(text, str) else ""
+    line = next((ln for ln in t.splitlines() if "InternalBattery" in ln), None)
+    m = re.search(r"(\d{1,3})%;\s*([^;]+);\s*(.*)", line or "")
+    if not m:
+        return None
+    pct = max(0, min(100, int(m.group(1))))
+    state = m.group(2).strip().lower()
+    on_battery = "'battery power'" in t.lower()
+    charging = not on_battery and state in ("charging", "finishing charge")
+    r = re.match(r"(\d+):(\d{2}) remaining", m.group(3).strip())
+    mins = int(r.group(1)) * 60 + int(r.group(2)) if r else None
+    if on_battery:
+        left = battery_left(mins) if (mins and state == "discharging") else ""   # 0:00 while macOS still works it out
+        label = f"{pct}%" + (f" \u00B7 {left}" if left else "")
+    else:
+        mins = None
+        label = f"{pct}% \u00B7 " + ("charging" if charging else "plugged in")
+    return {"pct": pct, "onBattery": on_battery, "charging": charging, "minutes": mins, "label": label}
+
+
+def mac_battery():
+    env = os.environ.get("KIRO_PHONE_BATTERY")
+    if env is not None or _TEST_DIR:
+        return parse_battery(env) if env else None
+    now = time.monotonic()
+    if now - _BATTERY["at"] < BATTERY_EVERY:
+        return _BATTERY["value"]
+    value = None
+    try:
+        out = subprocess.run(["/usr/bin/pmset", "-g", "batt"], capture_output=True, text=True, timeout=5,
+                             env={"LC_ALL": "C", "PATH": "/bin:/usr/bin"}).stdout
+        value = parse_battery(out)
+    except (OSError, subprocess.SubprocessError):
+        value = None
+    _BATTERY.update(at=now, value=value)
+    return value
+
+
+def battery_watch():
+    """One alert at 20% and one at 10% while the Mac runs on its battery (only the lower one if it's found
+    already below both), then none until it's been plugged in. Only while some workspace's approvals are
+    on, like every other alert."""
+    b = mac_battery()
+    if not b:
+        return
+    if not b["onBattery"]:
+        _BATTERY_ALERTED.clear()   # plugged in: the next time it runs down, it alerts again
+        return
+    if not active_keys() or not ntfy_topic():
+        return
+    for level in sorted(BATTERY_LOW):
+        if b["pct"] <= level:
+            if level not in _BATTERY_ALERTED:
+                _BATTERY_ALERTED.update(x for x in BATTERY_LOW if x >= level)
+                alert("Kiro Phone", f"The Mac's battery is at {b['pct']}% and it isn't plugged in. "
+                                    "When it runs out, the phone can't reach it.", ALERT_PRIORITY, None, tags=["battery"])
+            return
 
 
 def _tunnel_hostname():
@@ -3267,7 +3594,73 @@ def _mac_certs():
         except (OSError, subprocess.TimeoutExpired):
             continue
         found.extend(re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", r.stdout, re.S))
-    return list(dict.fromkeys(found))
+    return trusted_only(list(dict.fromkeys(found)))
+
+
+# Certificates the Mac is set never to trust (18 Dec, from the 11 Dec review): Never Trust in Keychain Access,
+# or a deny an admin or Apple set. The alert file copied every certificate the Mac has, those too; now they're
+# left out, including from a file made before this.
+def _trust_export(flag):
+    """One trust-settings domain as plist bytes ([] the user's, ["-d"] the admin's, ["-s"] the system's), or None."""
+    with tempfile.TemporaryDirectory() as td:
+        p = os.path.join(td, "trust.plist")
+        try:
+            subprocess.run(["/usr/bin/security", "trust-settings-export", *flag, p], capture_output=True, timeout=30)
+            with open(p, "rb") as f:
+                return f.read()
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+
+def distrusted_certs(export=_trust_export):
+    """SHA-1s (upper-case hex) of the certificates this Mac is set never to trust, for any use
+    (kSecTrustSettingsResultDeny is 3)."""
+    out = set()
+    for flag in ([], ["-d"], ["-s"]):
+        raw = export(flag)
+        try:
+            data = plistlib.loads(raw) if raw else {}
+        except Exception:
+            continue
+        trust = data.get("trustList") if isinstance(data, dict) else None
+        for sha, entry in (trust.items() if isinstance(trust, dict) else []):
+            settings = entry.get("trustSettings") if isinstance(entry, dict) else None
+            if isinstance(settings, list) and any(isinstance(s, dict) and s.get("kSecTrustSettingsResult") == 3
+                                                  for s in settings):
+                out.add(str(sha).upper())
+    return out
+
+
+def _pem_sha1(pem):
+    try:
+        return hashlib.sha1(ssl.PEM_cert_to_DER_cert(pem)).hexdigest().upper()
+    except (ValueError, ssl.SSLError):
+        return None
+
+
+def trusted_only(pems, distrusted=None):
+    """The certificates the Mac doesn't distrust; one that can't be read is left out too."""
+    bad = distrusted_certs() if distrusted is None else distrusted
+    keep = []
+    for p in pems:
+        h = _pem_sha1(p)
+        if h and h not in bad:
+            keep.append(p)
+    return keep
+
+
+_CAFILE_CACHE = {"key": None, "data": None}
+
+
+def _cafile_pems():
+    """The alert file's certificates, less the ones the Mac distrusts, read again only when the file changes."""
+    st = os.stat(NTFY_CAFILE)
+    key = (st.st_mtime, st.st_size)
+    if _CAFILE_CACHE["key"] != key:
+        with open(NTFY_CAFILE, encoding="utf-8", errors="replace") as f:
+            pems = re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", f.read(), re.S)
+        _CAFILE_CACHE.update(key=key, data="\n".join(trusted_only(pems)) + "\n")
+    return _CAFILE_CACHE["data"]
 
 
 def _ntfy_check():
@@ -3646,7 +4039,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(403, json.dumps({"error": "locked"}))
 
         if path == "/api/projects":
-            return self._send(200, json.dumps({"projects": projects_list(), "kiro": kiro_info(), "news": news_list()}))
+            return self._send(200, json.dumps({"projects": projects_list(), "kiro": kiro_info(), "news": news_list(),
+                                               "battery": mac_battery()}))
         if path == "/api/chats":
             q = parse_qs(urlparse(self.path).query)
             key = q.get("project", [None])[0] or MAIN_KEY
@@ -3669,6 +4063,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             detail = dict(detail, send=send_state(c) if c else {"show": "none"},
                           draft=(dr.get("text") if isinstance(dr, dict) else "") or "")
             return self._send(200, json.dumps(detail))
+        if path == "/api/skills":
+            # the / list in a chat's message box: the skills that chat can use (FEATURES #47)
+            q = parse_qs(urlparse(self.path).query)
+            c = next((x for x in all_chats() if x["id"] == q.get("chat", [""])[0]), None)
+            if c is None:
+                return self._send(404, json.dumps({"error": "not found"}))
+            return self._send(200, json.dumps({"skills": skills_for(c)}))
         if path == "/api/artifacts":
             # the picture button's list: everything the chat made that the phone can show
             q = parse_qs(urlparse(self.path).query)
@@ -3891,6 +4292,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/move":
             try:
                 r = move_chat(str(body.get("chatId", "")), body.get("folderId") or None)
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
+        if path == "/api/pin":   # Pin Session / Unpin Session, on the phone only
+            try:
+                r = set_pinned(str(body.get("chatId", "")), bool(body.get("on")))
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
+        if path == "/api/archive":   # Archive Session / Folder and back, on the phone only
+            try:
+                if body.get("folderId"):
+                    r = set_folder_archived(str(body.get("project") or ""), str(body.get("folderId")), bool(body.get("on")))
+                else:
+                    r = set_archived(str(body.get("chatId", "")), bool(body.get("on")))
             except ValueError as e:
                 return self._send(400, json.dumps({"error": str(e)}))
             return self._send(200, json.dumps(r))

@@ -58,7 +58,7 @@ check("nothing changes while the keyboard is composing", input.value, "ABCD");
 handlers["key:compositionend"]();
 check("then it formats", input.value, "ABCD-");
 
-// The box fits the whole key on a narrow phone (his 11 Dec screenshot: the end was cut off).
+// The box fits the whole key on a narrow phone (11 Dec: on one, the end was cut off).
 // Width of the 19-character key at the smallest text, against the room in the box at 360 px wide.
 const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
 const rule = (css.match(/\n\s*input\s*\{([^}]*)\}/) || [])[1] || "";

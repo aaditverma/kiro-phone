@@ -165,6 +165,36 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   check("chips: All, Active, Needs you, Drafts", byId.chips.children.map((c) => c.textContent).join("|") === "All|Active 2|Needs you 1|Drafts 2",
         byId.chips.children.map((c) => c.textContent).join("|"));
   check("the Needs you chip is amber while something waits", chipOf("Needs you").className.indexOf("has") >= 0, chipOf("Needs you").className);
+  // #37: the chips rise into the header as you scroll, shrinking as they go, and back as you scroll up
+  const vars = {};
+  const $ = (id) => document.getElementById(id);
+  $("chips").style.setProperty = (k, v) => { vars[k] = v; };
+  const HERO = 170;   // where the hero ends at the top of the list
+  $("hero").getBoundingClientRect = () => ({ bottom: HERO - ctx.window.scrollY });
+  $("top").getBoundingClientRect = () => ({ top: 0, bottom: 60 });
+  $("chips").getBoundingClientRect = () => ({ left: 0, right: 412, width: 412 });
+  $("menu").getBoundingClientRect = () => ({ right: 52 });
+  $("hbtn").getBoundingClientRect = () => ({ left: 352 });
+  const scrollTo = (y) => { ctx.window.scrollY = y; ctx.updateScrolled(); };
+  scrollTo(0);
+  check("at the top: the chips at full size, the header plain", vars["--cp"] === "0" && byId.chips.className === "chips" && byId.top.className === "home",
+        JSON.stringify(vars) + " " + byId.chips.className + " | " + byId.top.className);
+  scrollTo(85);
+  check("half way up: they follow the finger (0.5) and turn small", vars["--cp"] === "0.5" && byId.chips.className === "chips small" && byId.top.className === "home",
+        JSON.stringify(vars) + " " + byId.chips.className + " | " + byId.top.className);
+  check("...the big name fades as it goes", byId.hero.style.opacity === "0.2", byId.hero.style.opacity);
+  scrollTo(400);
+  check("scrolled past: in the header's row, with a line under it", vars["--cp"] === "1" && byId.top.className === "home chips-up", JSON.stringify(vars) + " | " + byId.top.className);
+  check("...between the menu button and the dots", vars["--cl"] === "52px" && vars["--cr"] === "60px", JSON.stringify(vars));
+  scrollTo(0);
+  check("back at the top: full size again, no line", vars["--cp"] === "0" && byId.chips.className === "chips" && byId.top.className === "home" && byId.hero.style.opacity === "",
+        JSON.stringify(vars) + " " + byId.chips.className);
+  check("the chips read as before", byId.chips.children.map((c) => c.textContent).join("|") === "All|Active 2|Needs you 1|Drafts 2",
+        byId.chips.children.map((c) => c.textContent).join("|"));
+  ctx.renderChips([]);
+  const counts = byId.chips.children.slice(1).map((c) => (c.children[0] || {}).className);
+  check("a count of 0 is marked, so the small chips can hide it", counts.join("|") === "chip-n zero|chip-n zero|chip-n zero", JSON.stringify(counts));
+  ctx.renderList(ctx.lastData); await flush();
 
   // 2. the tick answers that one command at once
   find(w, "wc-allow")[0].onclick({ stopPropagation() {} }); await flush();
@@ -252,6 +282,90 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   check("...not the one that arrived meanwhile: it keeps waiting, on its own", PENDING.length === 1 && PENDING[0].id === "pG"
         && find(byId.list, "wcard").length === 1 && !allBtn(), JSON.stringify(PENDING.map((p) => p.id)));
   PENDING = [];
+  ctx.pollState(); ctx.pollList(); await flush();
+
+  // 2d. Pin Session, Archive Session and Archive Folder (21 Dec), on the phone only
+  const mark = (id, f) => Object.assign(CHATS.find((x) => x.id === id), f);
+  mark("i1", { pinned: true });                                       // idle: in Pinned
+  mark("k1", { pinned: true });                                       // working: stays in Working, with its pin
+  mark("d2", { archived: true });                                     // on its own
+  mark("d1", { archived: true, archivedFolder: "mn|f1" });            // with its folder, Fixes
+  CHATS.push({ id: "x1", title: "Kept in Fixes", state: "idle", ago: "1d ago", preview: "ok", folderId: "f1" });   // stays in its folder
+  ctx.pollList(); await flush();
+  const tops = () => { const k = byId.list.children; return k.length === 1 && k[0].tagName === "#fragment" ? k[0].children : k; };
+  const top = tops();
+  const at = (pred) => top.findIndex(pred);
+  const isHead = (t) => (e) => (e.className || "").indexOf("sec-head") === 0 && e.textContent === t;
+  const pinIx = at(isHead("Pinned1")), workIx = at(isHead("Working")), folderIx = at((e) => e.className === "folder");
+  check("Pinned: its own group with its count, after Working and above the folders", pinIx > workIx && workIx >= 0 && pinIx < folderIx,
+        JSON.stringify(heads()) + " " + [workIx, pinIx, folderIx]);
+  check("...the pinned idle chat sits there, with a pin", !!top[pinIx + 1] && top[pinIx + 1].children[0].children[0].textContent === "Install Tailscale"
+        && find(top[pinIx + 1], "pin-mark").length === 1);
+  check("...a pinned chat that's working stays in Working, with its pin", !!cardOf("Prompt limit") && find(cardOf("Prompt limit"), "pin-mark").length === 1);
+  const arch = top[top.length - 1];
+  check("Archived: last, shut, with its count", !!arch && arch.className === "folder archived" && arch.children[0].textContent === "Archived2"
+        && arch.children[1].style.display === "none", arch && arch.className + " " + (arch.children[0] || {}).textContent);
+  const inFolder = (name) => { const w = top.find((e) => e.className === "folder" && e.children[0].textContent.indexOf(name) === 0); return w ? find(w, "title").map((t) => t.textContent) : []; };
+  check("...archived chats leave their folders", inFolder("No folder").indexOf("Older draft") < 0 && inFolder("Fixes").indexOf("Phone alerts") < 0,
+        JSON.stringify([inFolder("No folder"), inFolder("Fixes")]));
+  const archBody = arch && arch.children[1] ? arch.children[1].children : [];
+  check("...inside: the one archived on its own, then Fixes, archived as a folder, with its chat",
+        archBody.map((e) => e.className === "arch-folder" ? "[" + e.textContent + "]" : e.children[0].children[0].textContent).join("|") === "Older draft|[Fixes1]|Phone alerts"
+        && archBody[0].className.indexOf("dim") >= 0, archBody.map((e) => e.className + ":" + e.textContent).join(" | "));
+  if (arch && arch.children[0].onclick) {
+    arch.children[0].onclick();
+    check("...a tap opens it", arch.children[1].style.display === "", arch.children[1].style.display);
+    arch.children[0].onclick();
+  }
+  // the hold sheet
+  const actsNow = () => (byId["move-acts"].children || []).map((e) => e.textContent);
+  const tapAct = async (label) => { const b = (byId["move-acts"].children || []).find((e) => e.textContent === label); if (b) { b.onclick(); await flush(); } };
+  const lastPost = (u) => posts.filter((p) => p.url === u).pop() || { body: {} };
+  cardOf("Install Tailscale").oncontextmenu({ preventDefault() {} });
+  check("hold a pinned chat: its name, then Unpin Session, Archive Session, Move to folder", byId["move-title"].textContent === "Install Tailscale"
+        && JSON.stringify(actsNow()) === JSON.stringify(["Unpin Session", "Archive Session", "Move to folder"]), JSON.stringify(actsNow()));
+  await tapAct("Unpin Session");
+  check("...Unpin Session tells the Mac", lastPost("/api/pin").body.chatId === "i1" && lastPost("/api/pin").body.on === false, JSON.stringify(lastPost("/api/pin")));
+  cardOf("Sign-in page fixes").oncontextmenu({ preventDefault() {} });
+  check("hold another: Pin Session, Archive Session", JSON.stringify(actsNow().slice(0, 2)) === JSON.stringify(["Pin Session", "Archive Session"]), JSON.stringify(actsNow()));
+  await tapAct("Archive Session");
+  check("...Archive Session tells the Mac, and offers Undo", lastPost("/api/archive").body.chatId === "n1" && lastPost("/api/archive").body.on === true
+        && byId["toast-msg"].textContent === "Archived", JSON.stringify(lastPost("/api/archive")));
+  ctx.pollList(); await flush();
+  const archNow = tops()[tops().length - 1];
+  const oldCard = find(archNow, "card").find((c) => c.children[0].children[0].textContent === "Older draft");
+  if (oldCard) oldCard.oncontextmenu({ preventDefault() {} });
+  check("hold an archived chat: Pin Session, Unarchive Session", JSON.stringify(actsNow().slice(0, 2)) === JSON.stringify(["Pin Session", "Unarchive Session"]), JSON.stringify(actsNow()));
+  await tapAct("Unarchive Session");
+  check("...Unarchive Session tells the Mac", lastPost("/api/archive").body.chatId === "d2" && lastPost("/api/archive").body.on === false, JSON.stringify(lastPost("/api/archive")));
+  // folders
+  mark("d1", { archived: false, archivedFolder: null });
+  ctx.pollList(); await flush();
+  const fixes = tops().find((e) => e.className === "folder" && e.children[0].textContent.indexOf("Fixes") === 0);
+  fixes.children[0].oncontextmenu({ preventDefault() {} });
+  check("hold a folder's name: Archive Folder", byId["move-title"].textContent === "Fixes"
+        && JSON.stringify(actsNow()) === JSON.stringify(["Archive Folder", "Its chats go to Archived, on the phone only."]), byId["move-title"].textContent + " " + JSON.stringify(actsNow()));
+  fixes.children[0].onclick();
+  check("...the click that ends the hold doesn't fold it", fixes.children[1].style.display !== "none");
+  await tapAct("Archive Folder");
+  check("...Archive Folder tells the Mac which folder", lastPost("/api/archive").body.folderId === "f1" && lastPost("/api/archive").body.project === "mn"
+        && lastPost("/api/archive").body.on === true, JSON.stringify(lastPost("/api/archive")));
+  mark("d1", { archived: true, archivedFolder: "mn|f1" });
+  ctx.pollList(); await flush();
+  const archF = (tops()[tops().length - 1].children[1] || { children: [] }).children.find((e) => e.className === "arch-folder");
+  if (archF) archF.onclick();
+  check("tap an archived folder in Archived: Unarchive Folder", byId["move-title"].textContent === "Fixes" && JSON.stringify(actsNow()) === JSON.stringify(["Unarchive Folder"]), JSON.stringify(actsNow()));
+  await tapAct("Unarchive Folder");
+  check("...Unarchive Folder tells the Mac", lastPost("/api/archive").body.folderId === "f1" && lastPost("/api/archive").body.on === false, JSON.stringify(lastPost("/api/archive")));
+  // an archived chat whose command waits still shows in Needs you
+  mark("w1", { archived: true });
+  PENDING = [{ id: "pZ", command: "echo z", ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 120 }];
+  ctx.pollState(); ctx.pollList(); await flush();
+  check("an archived chat with a command waiting: still in Needs you", find(byId.list, "wcard").length === 1 && heads()[0].indexOf("Needs you") === 0, JSON.stringify(heads()));
+  PENDING = [];
+  CHATS = CHATS.filter((x) => x.id !== "x1");
+  CHATS.forEach((x) => { delete x.pinned; delete x.archived; delete x.archivedFolder; });
+  ctx.closeMove();
   ctx.pollState(); ctx.pollList(); await flush();
   // extra time (the away timer): more than 3 minutes left shows the number; the bar starts at 3 minutes
   PENDING = [{ id: "pD", command: "echo away", ago: "now", chatId: "w1", chatTitle: "Release notes", project: "mn", projectName: "kiro-phone", left: 600 }];

@@ -124,11 +124,12 @@ function statusLine(c) {
   return line;
 }
 
-function makeCard(c) {
-  var card = text("button", "card" + (c.state === "waiting" ? " waiting" : (c.state === "laptop" ? " laptop" : "")));
+function makeCard(c, dim) {
+  var card = text("button", "card" + (c.state === "waiting" ? " waiting" : (c.state === "laptop" ? " laptop" : "")) + (dim ? " dim" : ""));
   attachLongPress(card, c);
   var top = text("div", "card-top");
   top.appendChild(text("span", "title", c.title));
+  if (c.pinned) { var pm = text("span", "pin-mark"); pm.setAttribute("aria-label", "Pinned"); top.appendChild(pm); }   // wherever it shows
   top.appendChild(text("span", "when", shortAgo(c.ago)));
   card.appendChild(top);
   card.appendChild(statusLine(c));
@@ -338,7 +339,7 @@ function waitCard(p) {
   reject.setAttribute("aria-label", "Reject: " + oneLine(p.command, 80));
   allow.setAttribute("data-pid", p.id);
   reject.setAttribute("data-pid", p.id);
-  // the same size as a chat card (12 Dec, his idea): the chat's name (cut with … to make room) and
+  // the same size as a chat card (12 Dec): the chat's name (cut with … to make room) and
   // the time left, the command under them, and ✓ and ✕ on the right, as tall as the card allows
   var main = text("div", "wc-main");
   top.appendChild(chatBtn);
@@ -432,8 +433,7 @@ function attachLongPress(card, c) {
     fired = false;
     var t = e.touches[0]; sx = t.clientX; sy = t.clientY;
     timer = setTimeout(function () {
-      if (!foldersOn()) return;   // no Session Folders on the Mac: a hold does nothing
-      fired = true;
+      fired = true;   // (without Session Folders the sheet has Pin and Archive only)
       try { if (window.navigator && navigator.vibrate) navigator.vibrate(15); } catch (err) {}
       openMove(c);
     }, 500);
@@ -444,7 +444,7 @@ function attachLongPress(card, c) {
   }, { passive: true });
   card.addEventListener("touchend", clear, { passive: true });
   card.addEventListener("touchcancel", clear, { passive: true });
-  card.oncontextmenu = function (e) { e.preventDefault(); if (!foldersOn()) return; fired = true; openMove(c); };
+  card.oncontextmenu = function (e) { e.preventDefault(); fired = true; openMove(c); };
   card.onclick = function () { if (fired) { fired = false; return; } openDetail(c.id); };
 }
 
@@ -462,10 +462,86 @@ function openMove(c) {
   if (!c) return;
   if (moveChat && moveChat.id === c.id && el("move-sheet").className.indexOf("open") >= 0) return;
   moveChat = c;
-  setMoveHead("Move to folder", c.title);
-  renderMoveList(c);
+  showMoveMain(c);
   el("move-scrim").className = "move-scrim open";
   el("move-sheet").className = "move-sheet open";
+}
+// The sheet for a held chat (21 Dec): its name, Pin Session and Archive Session (Unpin, Unarchive when it
+// is), then Move to folder with the folders, where the Mac has Session Folders.
+function showMoveMain(c) {
+  setMoveHead(c.title, "");
+  var acts = el("move-acts");
+  acts.hidden = false;
+  acts.innerHTML = "";
+  acts.appendChild(actRow(c.pinned ? "Unpin Session" : "Pin Session", "pin", function () { setPinned(c, !c.pinned); }));
+  acts.appendChild(actRow(c.archived ? "Unarchive Session" : "Archive Session", "box", function () { setArchived(c, !c.archived); }));
+  if (foldersOn()) { acts.appendChild(text("div", "move-label", "Move to folder")); renderMoveList(c); }
+  else el("move-list").innerHTML = "";
+}
+function actRow(label, icon, fn) {
+  var b = text("button", "move-opt move-act");
+  var i = text("span", "mo-icon " + icon); i.setAttribute("aria-hidden", "true");
+  b.appendChild(i);
+  b.appendChild(text("span", null, label));
+  b.onclick = fn;
+  return b;
+}
+// Pins and the archive are the phone's own: Agent Focus and Session Folders on the laptop don't change.
+function markChats(test, f) { (lastData.chats || []).forEach(function (x) { if (test(x)) Object.assign(x, f); }); }
+function arranged() { closeMove(); if (openId === null) renderList(lastData); pollList(); }
+function setPinned(c, on) {
+  post("/api/pin", { chatId: c.id, on: on }).then(function () {
+    markChats(function (x) { return x.id === c.id; }, on ? { pinned: true, archived: false, archivedFolder: null } : { pinned: false });
+    arranged();
+  }).catch(function (e) { closeMove(); showToast(friendly(e, on ? "Couldn't pin it." : "Couldn't unpin it."), null); });
+}
+function setArchived(c, on) {
+  post("/api/archive", { chatId: c.id, on: on }).then(function () {
+    markChats(function (x) { return x.id === c.id; }, on ? { archived: true, archivedFolder: null, pinned: false } : { archived: false, archivedFolder: null });
+    arranged();
+    if (on) showToast("Archived", function () { setArchived(c, false); });
+  }).catch(function (e) { closeMove(); showToast(friendly(e, on ? "Couldn't archive it." : "Couldn't unarchive it."), null); });
+}
+// Hold a folder's name for Archive Folder; in Archived, tap or hold an archived folder for Unarchive Folder.
+function openFolderSheet(f) {
+  moveChat = null;
+  setMoveHead(f.name, f.archived ? "Archived" : "A folder, " + f.count + (f.count === 1 ? " chat" : " chats"));
+  var acts = el("move-acts");
+  acts.hidden = false;
+  acts.innerHTML = "";
+  acts.appendChild(actRow(f.archived ? "Unarchive Folder" : "Archive Folder", "box", function () { setFolderArchived(f, !f.archived); }));
+  if (!f.archived) acts.appendChild(text("div", "move-note", "Its chats go to Archived, on the phone only."));
+  el("move-list").innerHTML = "";
+  el("move-scrim").className = "move-scrim open";
+  el("move-sheet").className = "move-sheet open";
+}
+function setFolderArchived(f, on) {
+  var mark = (currentKey() || "") + "|" + f.id;
+  post("/api/archive", { project: currentKey(), folderId: f.id, on: on }).then(function () {
+    if (on) markChats(function (x) { return x.folderId === f.id && !x.archived; }, { archived: true, archivedFolder: mark, pinned: false });
+    else markChats(function (x) { return x.archivedFolder === mark; }, { archived: false, archivedFolder: null });
+    arranged();
+    if (on) showToast("Archived " + f.name, function () { setFolderArchived(f, false); });
+  }).catch(function (e) { closeMove(); showToast(friendly(e, on ? "Couldn't archive it." : "Couldn't unarchive it."), null); });
+}
+// a half-second hold (or a right-click) on el calls onHold; held() then says whether the click that ends it
+// should be ignored
+function attachHold(elm, onHold) {
+  var timer = null, fired = false, sx = 0, sy = 0;
+  function clear() { if (timer) { clearTimeout(timer); timer = null; } }
+  elm.addEventListener("touchstart", function (e) {
+    fired = false;
+    var t = e.touches[0]; sx = t.clientX; sy = t.clientY;
+    timer = setTimeout(function () { fired = true; try { if (navigator.vibrate) navigator.vibrate(15); } catch (err) {} onHold(); }, 500);
+  }, { passive: true });
+  elm.addEventListener("touchmove", function (e) {
+    var t = e.touches[0];
+    if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) clear();
+  }, { passive: true });
+  elm.addEventListener("touchend", clear, { passive: true });
+  elm.addEventListener("touchcancel", clear, { passive: true });
+  elm.oncontextmenu = function (e) { if (e && e.preventDefault) e.preventDefault(); fired = true; onHold(); };
+  return function held() { var f = fired; fired = false; return f; };
 }
 
 function closeMove() {
@@ -518,6 +594,7 @@ function folderNamed(name) {
 
 function openNewFolder(c) {
   setMoveHead("New folder", "In " + (projectName || "this project"));
+  el("move-acts").hidden = true;   // the name form takes the sheet
   var box = el("move-list");
   box.innerHTML = "";
   var label = text("label", "nf-label", "Folder name");
@@ -576,7 +653,7 @@ function openNewFolder(c) {
   input.oninput = update;
   input.onkeydown = function (e) { if (e.key === "Enter") { e.preventDefault(); submit(); } };
   create.onclick = submit;
-  back.onclick = function () { setMoveHead("Move to folder", c.title); renderMoveList(c); };
+  back.onclick = function () { showMoveMain(c); };
   update();
   try { input.focus(); } catch (e) {}
 }
@@ -824,17 +901,69 @@ function section(key, name, chats) {
   var body = text("div", "folder-body");
   if (!isOpen) body.style.display = "none";
   chats.forEach(function (c) { body.appendChild(makeCard(c)); });
+  // hold a folder's name for Archive Folder (not "No folder", which isn't one)
+  var held = key === NONE ? function () { return false; }
+    : attachHold(head, function () { openFolderSheet({ id: key, name: name, count: chats.length, archived: false }); });
   head.onclick = function () {
+    if (held()) return;
     if (collapsed.has(key)) { collapsed.delete(key); body.style.display = ""; chev.className = "chev"; }
     else { collapsed.add(key); body.style.display = "none"; chev.className = "chev closed"; }
     saveCollapsed();
   };
   wrap.appendChild(head); wrap.appendChild(body); return wrap;
 }
+// Pinned (21 Dec): grey, like a folder's name, with its count
+function pinnedHead(n) {
+  var h = text("div", "sec-head pinned");
+  h.appendChild(text("span", "pin-head", "Pinned"));
+  h.appendChild(text("span", "folder-count", String(n)));
+  return h;
+}
+// Archived (21 Dec), at the very end and shut until you open it: chats archived on their own, then each
+// archived folder under its name (tap or hold the name for Unarchive Folder). A chat whose folder is gone
+// shows with the others.
+var ARCH_OPEN = "__archived_open__";   // kept with the folders' open and shut state
+function archivedSection(list, folders) {
+  var wrap = text("div", "folder archived");
+  var isOpen = collapsed.has(ARCH_OPEN);
+  var head = text("button", "folder-head");
+  var chev = text("span", "chev" + (isOpen ? "" : " closed"));
+  head.appendChild(chev);
+  head.appendChild(text("span", "folder-name arch-name", "Archived"));
+  head.appendChild(text("span", "folder-count", String(list.length)));
+  var body = text("div", "folder-body");
+  if (!isOpen) body.style.display = "none";
+  var names = {};
+  (folders || []).forEach(function (f) { names[f.id] = f.name; });
+  var own = [], byFolder = {}, order = [];
+  list.forEach(function (c) {
+    var m = c.archivedFolder || "", fid = m ? m.slice(m.lastIndexOf("|") + 1) : "";
+    if (fid && names[fid]) { if (!byFolder[fid]) { byFolder[fid] = []; order.push(fid); } byFolder[fid].push(c); }
+    else own.push(c);
+  });
+  own.forEach(function (c) { body.appendChild(makeCard(c, true)); });
+  order.forEach(function (fid) {
+    var f = { id: fid, name: names[fid], count: byFolder[fid].length, archived: true };
+    var sub = text("button", "arch-folder");
+    sub.appendChild(text("span", "arch-folder-name", f.name));
+    sub.appendChild(text("span", "folder-count", String(f.count)));
+    sub.onclick = function () { openFolderSheet(f); };
+    sub.oncontextmenu = function (e) { if (e && e.preventDefault) e.preventDefault(); openFolderSheet(f); };
+    body.appendChild(sub);
+    byFolder[fid].forEach(function (c) { body.appendChild(makeCard(c, true)); });
+  });
+  head.onclick = function () {
+    if (collapsed.has(ARCH_OPEN)) { collapsed.delete(ARCH_OPEN); body.style.display = "none"; chev.className = "chev closed"; }
+    else { collapsed.add(ARCH_OPEN); body.style.display = ""; chev.className = "chev"; }
+    saveCollapsed();
+  };
+  wrap.appendChild(head); wrap.appendChild(body); return wrap;
+}
 
 function chip(key, label, count, kind) {
-  var b = text("button", "chip" + (kind ? " " + kind : "") + (count ? " has" : "") + (filter === key ? " sel" : ""),
-               count != null ? label + " " + count : label);
+  var b = text("button", "chip" + (kind ? " " + kind : "") + (count ? " has" : "") + (filter === key ? " sel" : ""), label);
+  // the count in its own span: the small chips in the header hide a count of 0 (FEATURES #37)
+  if (count != null) b.appendChild(text("span", "chip-n" + (count ? "" : " zero"), " " + count));
   b.setAttribute("aria-pressed", filter === key ? "true" : "false");
   b.onclick = function () { filter = key; saveFilter(); renderList(lastData); };
   return b;
@@ -904,17 +1033,35 @@ function renderHero(chats) {
   }
 }
 
-// Home screen scroll: once the big name has gone under the header, the header shows the name
-// small beside the menu button, and the chips (stuck just below it) get a thin line under them.
+// Home screen scroll (FEATURES #37, 18 Dec): the chips rise with the list, shrink as they go, and stop in
+// the header's row between the menu button and the dots; the big name fades as it goes under the header.
+// --cp on the chips runs from 0 (at the top) to 1 (in the header) and follows the finger both ways; the
+// sizes in app.css follow it. Past half way the chips are "small" (a count of 0 hides); once they're in
+// the header it gets a thin line under it.
+function setVar(e, k, v) { if (e && e.style && e.style.setProperty) e.style.setProperty(k, v); }
 function updateScrolled() {
   var top = el("top"), chips = el("chips"), hero = el("hero");
-  if (openId !== null || hero.hidden) { chips.className = "chips"; return; }
-  var past = false;
-  if (hero.getBoundingClientRect && top.getBoundingClientRect) {
-    past = hero.getBoundingClientRect().bottom <= top.getBoundingClientRect().bottom + 2;
+  if (openId !== null || hero.hidden) { chips.className = "chips"; setVar(chips, "--cp", "0"); hero.style.opacity = ""; return; }
+  var p = 0;
+  if (hero.getBoundingClientRect) {
+    var y = window.scrollY || 0, stick = 0;
+    try { stick = window.getComputedStyle ? (parseFloat(window.getComputedStyle(chips).top) || 0) : 0; } catch (e) {}
+    var dist = hero.getBoundingClientRect().bottom + y - stick;   // how far the list scrolls before the chips reach the header
+    p = dist > 0 ? Math.max(0, Math.min(1, y / dist)) : 0;
+    var m = el("menu"), h = el("hbtn");
+    if (chips.getBoundingClientRect && m.getBoundingClientRect && h.getBoundingClientRect) {
+      var n = chips.getBoundingClientRect();   // where the chips stop on each side: clear of both buttons (wider while away)
+      if (n.width) {
+        setVar(chips, "--cl", Math.max(16, Math.round(m.getBoundingClientRect().right - n.left)) + "px");
+        setVar(chips, "--cr", Math.max(16, Math.round(n.right - h.getBoundingClientRect().left)) + "px");
+      }
+    }
   }
-  top.className = "home" + (past ? " scrolled" : "");
-  chips.className = "chips" + (past ? " stuck" : "");
+  p = Math.round(p * 1000) / 1000;
+  setVar(chips, "--cp", String(p));
+  hero.style.opacity = p ? String(Math.max(0, Math.round((1 - p * 1.6) * 100) / 100)) : "";
+  top.className = "home" + (p >= 1 ? " chips-up" : "");
+  chips.className = "chips" + (p >= 0.5 ? " small" : "");
 }
 var scrollQueued = false;
 function onScroll() {
@@ -947,13 +1094,13 @@ function renderHome(data) {
     onLaptop.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
   }
   // a chat Kiro gave up on mid-turn (its red dot on the laptop), until you open it on the phone or it runs again
-  var cut = chats.filter(function (c) { return !used[c.id] && c.state !== "working" && c.interrupted; });
+  var cut = chats.filter(function (c) { return !used[c.id] && c.state !== "working" && c.interrupted && !c.archived; });
   if (cut.length) {
     frag.appendChild(secHead("Interrupted", "interrupted"));
     cut.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
   }
   // a chat that just answered, until you open it on the phone: right under Needs you, so it isn't down in a folder
-  var fresh = chats.filter(function (c) { return !used[c.id] && c.state !== "working" && c.newReply; });
+  var fresh = chats.filter(function (c) { return !used[c.id] && c.state !== "working" && c.newReply && !c.archived; });
   if (fresh.length) {
     frag.appendChild(secHead("New reply", "fresh"));
     fresh.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
@@ -963,6 +1110,15 @@ function renderHome(data) {
     frag.appendChild(secHead("Working", "working"));
     working.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
   }
+  // pinned on the phone (21 Dec): above the folders. One that's waiting, working or new shows up there
+  // instead, with its small pin.
+  var pinned = chats.filter(function (c) { return !used[c.id] && c.pinned && !c.archived; });
+  if (pinned.length) {
+    frag.appendChild(pinnedHead(pinned.length));
+    pinned.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
+  }
+  var archived = chats.filter(function (c) { return !used[c.id] && c.archived; });   // at the very end
+  archived.forEach(function (c) { used[c.id] = true; });
   var rest = chats.filter(function (c) { return !used[c.id]; });
   if (!foldersOn()) {   // no Session Folders on the Mac: one plain list, no folder headings
     if (rest.length && frag.children && frag.children.length) frag.appendChild(secHead("Chats"));
@@ -973,6 +1129,7 @@ function renderHome(data) {
     (data.folders || []).forEach(function (f) { if (byFolder[f.id] && byFolder[f.id].length) frag.appendChild(section(f.id, f.name, byFolder[f.id])); });
     if (byFolder[NONE] && byFolder[NONE].length) frag.appendChild(section(NONE, "No folder", byFolder[NONE]));
   }
+  if (archived.length) frag.appendChild(archivedSection(archived, data.folders));
   el("list").innerHTML = "";
   el("list").appendChild(frag);
 }
@@ -1308,7 +1465,7 @@ function sendMessage() {
     (lastData.chats || []).forEach(function (c) { if (c.id === id) c.draft = null; });
     clearAttachments();
     delete attachmentsBy[id];
-    if (openId === id) { el("compose-text").value = ""; heardIn = null; growBox(); }
+    if (openId === id) { el("compose-text").value = ""; heardIn = null; el("skill-pop").hidden = true; growBox(); }
     if (openId === id) { lastSend = Object.assign({}, lastSend, { can: false }); renderComposer(lastSend); }
     pollDetail(); pollState();
   }).catch(function (e) {
@@ -1824,6 +1981,7 @@ function pollProjects() {
   api("/api/projects").then(function (d) {
     projects = d.projects || [];
     drawerNews = d.news || [];
+    macBattery = d.battery || null;   // none from a Mac with no battery, or a server from before 18 Dec
     var cur = null, i;
     for (i = 0; i < projects.length; i++) { if (projects[i].key === projectKey) { cur = projects[i]; break; } }
     if (!cur) {
@@ -1851,6 +2009,23 @@ function renderKiroNote(k) {
   n.hidden = false;
 }
 
+// The Mac's battery, on the right of the side menu's Projects line (18 Dec): "Mac [battery] 86% · 20 h left",
+// grey, amber at 20% or less on battery, a bolt when plugged in. Nothing for a Mac with no battery.
+var macBattery = null;
+function batteryEl(b) {
+  if (!b || typeof b.pct !== "number") return null;
+  var s = text("span", "dbat" + (b.onBattery && b.pct <= 20 ? " low" : ""));
+  s.setAttribute("aria-label", "Mac battery: " + (b.label || b.pct + "%"));
+  s.appendChild(text("span", "dbat-mac", "Mac"));
+  var icon = text("span", "dbat-i" + (b.onBattery ? "" : " plug"));
+  icon.setAttribute("aria-hidden", "true");
+  var fill = text("i");
+  fill.style.width = "calc((100% - 3px) * " + Math.max(0, Math.min(100, b.pct)) / 100 + ")";
+  icon.appendChild(fill);
+  s.appendChild(icon);
+  s.appendChild(text("span", "dbat-t", b.label || b.pct + "%"));
+  return s;
+}
 function renderDrawer() {
   var box = el("projects");
   box.innerHTML = "";
@@ -1859,7 +2034,10 @@ function renderDrawer() {
   el("menu-dot").hidden = !others.length;   // the menu button's green dot
   el("menu").setAttribute("aria-label", others.length ? "Projects, something new in another workspace" : "Projects");
   el("drawer-head").hidden = !!others.length;   // the list's headings come first, then "Projects"
-  if (others.length) box.appendChild(text("div", "drawer-sub", "Projects"));
+  var head = el("drawer-head"), bat = batteryEl(macBattery);
+  head.textContent = "Projects";
+  if (others.length) { head = text("div", "drawer-sub", "Projects"); box.appendChild(head); }
+  if (bat) head.appendChild(bat);
   var kinds = {};
   drawerNews.forEach(function (n) { if (!kinds[n.project] || n.kind === "interrupted") kinds[n.project] = n.kind; });
   projects.forEach(function (p) {
@@ -2221,8 +2399,53 @@ function boxChanged() {
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(function () { draftTimer = null; saveDraftNow(id, val); }, 1000);
   updateSendButton();
+  skillPop(val);
 }
 el("compose-text").addEventListener("input", boxChanged);
+
+// The / list (FEATURES #47): type / first in the box and the skills this chat can use pop up, by name. A tap
+// puts /name and a space in the box; the chat on the Mac runs the skill as when it's typed there.
+var skillsBy = {};   // chat id -> { at, names, asking } from the Mac
+var SKILLS_FRESH_MS = 60000;
+function skillPop(val) {
+  var pop = el("skill-pop"), m = /^\/([A-Za-z0-9._-]*)$/.exec(val || "");
+  if (!m || openId === null || talk) { pop.hidden = true; return; }
+  var got = skillsBy[openId];
+  if (!got || (!got.asking && Date.now() - got.at > SKILLS_FRESH_MS)) loadSkills(openId);
+  var q = m[1].toLowerCase(), names = (skillsBy[openId] && skillsBy[openId].names) || [];
+  var list = names.filter(function (n) { return n.toLowerCase().indexOf(q) === 0; })   // starts with it first
+    .concat(names.filter(function (n) { return n.toLowerCase().indexOf(q) > 0; }));
+  pop.innerHTML = "";
+  list.forEach(function (n) {
+    var b = text("button", "skill-row");
+    b.type = "button";
+    b.appendChild(text("span", "sk-slash", "/"));
+    b.appendChild(text("span", null, n));
+    b.onclick = function () { pickSkill(n); };
+    pop.appendChild(b);
+  });
+  pop.hidden = !list.length;
+}
+function loadSkills(id) {
+  var old = skillsBy[id];
+  skillsBy[id] = { at: old ? old.at : 0, names: old ? old.names : [], asking: true };
+  api("/api/skills?chat=" + encodeURIComponent(id)).then(function (r) {
+    return r && Array.isArray(r.skills) ? r.skills : [];
+  }, function () { return old ? old.names : []; }).then(function (names) {
+    skillsBy[id] = { at: Date.now(), names: names };
+    if (openId === id) skillPop(el("compose-text").value || "");
+  });
+}
+function pickSkill(name) {
+  var t = el("compose-text");
+  t.value = "/" + name + " ";
+  el("skill-pop").hidden = true;
+  boxChanged();
+  try { if (t.focus) t.focus(); } catch (e) {}
+}
+// a tap on the list keeps the keyboard up: the box keeps its focus
+el("skill-pop").addEventListener("pointerdown", function (e) { if (e && e.preventDefault) e.preventDefault(); });
+el("skill-pop").addEventListener("mousedown", function (e) { if (e && e.preventDefault) e.preventDefault(); });
 // the box changes height on its own too (a note instead of the box, text wrapping, the keyboard)
 if (typeof ResizeObserver !== "undefined" && el("composer") && el("composer").nodeType === 1) new ResizeObserver(syncComposerHeight).observe(el("composer"));
 if (window.addEventListener) window.addEventListener("resize", syncComposerHeight);
@@ -2236,8 +2459,8 @@ function pick(id) {
   if (el(id).click) el(id).click();
 }
 function openPicker() { pick("attach-input"); }
-function openAttachSheet() { if (talk) return; sheetOpen = true; el("att-sheet").hidden = false; el("att-scrim").hidden = false; }
-function closeAttachSheet() { sheetOpen = false; el("att-sheet").hidden = true; el("att-scrim").hidden = true; }
+function openAttachSheet() { if (talk) return; sheetOpen = true; el("skill-pop").hidden = true; el("att-sheet").hidden = false; el("att-scrim").hidden = false; }
+function closeAttachSheet() { sheetOpen = false; el("att-sheet").hidden = true; el("att-scrim").hidden = true; el("skill-pop").hidden = true; }
 el("clip").onclick = function () { if (sheetOpen) closeAttachSheet(); else openAttachSheet(); };
 el("att-scrim").onclick = closeAttachSheet;
 el("att-doc").onclick = function () { pick("doc-input"); };

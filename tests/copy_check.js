@@ -1,5 +1,4 @@
-// Checks code blocks on the phone (12 Dec, his "i cant scroll to copy it properly and there's no copy
-// button") with web/app.js loaded headless (a small DOM stub; no browser, nothing real is touched):
+// Checks code blocks on the phone (12 Dec) with web/app.js loaded headless (a small DOM stub; no browser, nothing real is touched):
 // each code block in a message has a copy button that copies all of it, through the clipboard API
 // over https and through Chrome's older copy command over http (home Wi-Fi); if neither works, the
 // text is selected and a short note says so; inline code gets no button; code blocks wrap instead of

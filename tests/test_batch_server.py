@@ -81,6 +81,7 @@ env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KI
            KIRO_PHONE_SESSIONS=sessions, KIRO_PHONE_PORT=PORT, KIRO_PHONE_PROMPT_WAIT="4",
            KIRO_PHONE_PROMPT_OFFER="1.5", KIRO_PHONE_BRIDGE_FRESH="3", KIRO_PHONE_UPLOAD_MAX="4000",
            KIRO_PHONE_DOC_MAX="20000", KIRO_PHONE_PDF_TOOL=os.path.join(tmp, "pdf_text"),
+           KIRO_PHONE_SKILLS=os.path.join(tmp, "skills-home"),
            KIRO_PHONE_LAYOUT=os.path.join(tmp, "layout.json"))
 srv = None
 
@@ -621,6 +622,28 @@ def part_documents():
     req("POST", "/api/prompting", {"project": keyA, "on": False})
 
 
+# ---- 4c. the / list of skills (FEATURES #47, 17 Dec) ----
+def part_skills():
+    def skill(folder, text):
+        os.makedirs(folder, exist_ok=True)
+        open(os.path.join(folder, "SKILL.md"), "w").write(text)
+    home = os.path.join(tmp, "skills-home")
+    skill(os.path.join(home, "code-cleanup"), "---\nname: code-cleanup\ndescription: x\n---\n# x\n")
+    skill(os.path.join(home, "notes"), "# no front matter, so its folder's name\n")
+    skill(os.path.join(home, "bad one"), "---\nname: bad one\n---\n")   # not a name Kiro could run as /name
+    os.makedirs(os.path.join(home, "empty"))                            # no SKILL.md
+    ws = os.path.join(projA, ".kiro", "skills")
+    skill(os.path.join(ws, "adversarial-review"), "---\nname: adversarial-review\ndescription: x\n---\n")
+    skill(os.path.join(ws, "cleanup-copy"), "---\nname: \"code-cleanup\"\n---\n")   # the same name twice
+    s, r = req("GET", "/api/skills?chat=" + SID["a1"])
+    check("the / list: the chat's skills, the workspace's and Kiro's, by name, sorted, each once",
+          s == 200 and r.get("skills") == ["adversarial-review", "code-cleanup", "notes"], (s, r))
+    s, r = req("GET", "/api/skills?chat=sess_nope")
+    check("...an unknown chat: not found", s == 404, (s, r))
+    s, r = req("GET", "/api/skills?chat=" + SID["a1"], auth=None)
+    check("...and only for you", s == 401, s)
+
+
 #@@MORE_PARTS@@
 
 try:
@@ -630,6 +653,7 @@ try:
     part_drafts()
     part_upload()
     part_documents()
+    part_skills()
     part_odd_files()
     part_activity_label()
     part_card_text()

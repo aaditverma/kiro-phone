@@ -1,4 +1,4 @@
-/* Kiro Phone, polish style (11 Dec 2026): true black for the S24 FE's OLED screen, 16px body text,
+/* Kiro Phone, polish style (11 Dec 2026): true black for OLED phone screens, 16px body text,
    48px targets, and colour only for state: amber needs you, blue working, green on / new reply /
    allow, red reject / error, violet drafts, rose sent to the laptop. Actions (Send, Log out,
    links) are white. */
@@ -49,9 +49,9 @@ header.home { border-bottom-color: transparent; }
 .burger { width: 1.125rem; height: 2px; border-radius: 1px; background: var(--text); box-shadow: 0 -6px 0 var(--text), 0 6px 0 var(--text); }
 .arrow { width: 1.5rem; height: 1.5rem; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M19.5 12H5M11 6l-6 6 6 6' fill='none' stroke='%23F2F4F7' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat center / contain; }   /* Android's back arrow, the same as Chrome's */
 .head-text { flex: 1; min-width: 0; }
-/* home: the name shows in the header only once the big name has scrolled away */
-header.home .head-text { visibility: hidden; opacity: 0; transition: opacity .18s, visibility .18s; }
-header.home.scrolled .head-text { visibility: visible; opacity: 1; }
+/* home: no name in the header; once you scroll, the chips take its place (#37). A thin line under it then. */
+header.home .head-text { visibility: hidden; opacity: 0; }
+header.home.chips-up { border-bottom-color: var(--line); }
 header.home h1 { font-size: 1.0625rem; }
 header.home .sub { font-size: 0.8125rem; }
 h1 { margin: 0; font-size: 1.25rem; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -89,11 +89,24 @@ header:not(.home) .sub.waiting::before { content: ""; display: inline-block; wid
 .hero-sum { color: var(--text2); font-size: 0.875rem; margin-top: 0.25rem; }
 
 /* ---- filters ---- */
-/* centred, and they stay just under the header as the list scrolls (a thin line once stuck) */
-.chips { display: flex; justify-content: center; gap: 0.5rem; flex-wrap: wrap; padding: 0.625rem 1rem 0.5rem; max-width: 45rem; margin: 0 auto;
-         position: sticky; top: calc(env(safe-area-inset-top) + 3.75rem); z-index: 9; background: var(--bg); border-bottom: 1px solid transparent; transition: border-color .18s; }
-.chips.stuck { border-bottom-color: var(--line); }
-.chip { min-height: 2.5rem; padding: 0 1rem; border: none; border-radius: 62rem; background: var(--raised); color: var(--text2); font-size: 0.8125rem; font-weight: 600; }
+/* #37 (18 Dec): centred under the name at the top. As the list scrolls they rise with it, shrink, and stop in
+   the header's row between the menu button and the dots (--cp runs 0 to 1, set by updateScrolled; --cl and
+   --cr are how far in each button reaches). The box keeps one height, so nothing below moves. Above the
+   header, see-through, and only the chips take taps, so the menu button and the dots still work. One row:
+   it scrolls sideways if it doesn't fit. */
+.chips { --cp: 0; display: flex; justify-content: center; justify-content: safe center; align-items: center;
+         gap: calc(0.5rem - 0.1875rem * var(--cp)); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+         box-sizing: border-box; height: 3.625rem; max-width: 45rem; margin: 0 auto;
+         padding: 0.625rem calc(1rem + (var(--cr, 3.75rem) - 1rem) * var(--cp)) 0.5rem calc(1rem + (var(--cl, 3.25rem) - 1rem) * var(--cp));
+         position: sticky; top: env(safe-area-inset-top); z-index: 11; pointer-events: none;
+         /* a row too wide to fit is cut at the same insets, so it never covers (or takes taps from) the buttons */
+         clip-path: inset(0 calc(1rem + (var(--cr, 3.75rem) - 1rem) * var(--cp)) 0 calc(1rem + (var(--cl, 3.25rem) - 1rem) * var(--cp))); }
+.chips::-webkit-scrollbar { display: none; }
+.chip { position: relative; flex: none; pointer-events: auto; white-space: nowrap;
+        min-height: calc(2.5rem - 0.75rem * var(--cp)); padding: 0 calc(1rem - 0.4375rem * var(--cp));
+        border: none; border-radius: 62rem; background: var(--raised); color: var(--text2); font-size: calc(0.8125rem - 0.09375rem * var(--cp)); font-weight: 600; }
+.chip::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 3rem; margin-top: -1.5rem; }   /* a 48 px tall tap area at any size */
+.chips.small .chip-n.zero { display: none; }
 .chip.sel { background: var(--text); color: #000; }
 .chip.active.sel { background: rgba(88, 166, 255, .18); color: var(--blue); }
 .chip.needs.has { background: rgba(245, 166, 35, .14); color: var(--amber); }
@@ -105,8 +118,8 @@ body.composing .view { padding-bottom: calc(var(--composer-h, 4rem) + 1rem); }
 .empty { color: var(--text2); text-align: center; padding: 3rem 1.25rem; }
 .sec-head { display: flex; justify-content: space-between; color: var(--text2); font-size: 0.875rem; font-weight: 600; margin: 1rem 0.25rem 0.5rem; }   /* same size and weight as a folder name */
 .sec-head.needs { color: var(--amber); }
-/* Approve all, on the Needs you line (17 Dec): the Needs you chip's font and amber, with no background (his
-   call: "i don't think we need the highlight behind the text"). Its 40 px tall tap area overlaps the line's
+/* Approve all, on the Needs you line (17 Dec): the Needs you chip's font and amber, with no background.
+   Its 40 px tall tap area overlaps the line's
    margins, so the line stays its usual height; the words end in line with the cards' crosses. */
 .sec-head.has-all { align-items: center; }
 .chip.needs.sec-all { flex: none; background: none; padding: 0 0.375rem 0 0.75rem; margin: -0.5rem 0; }
@@ -215,6 +228,28 @@ body.composing .view { padding-bottom: calc(var(--composer-h, 4rem) + 1rem); }
 .folder-dot.newreply { background: var(--green); }
 .folder-dot.laptop { background: var(--rose); }
 .folder-count { flex: none; color: var(--text3); font-size: 0.875rem; }
+/* Pin and archive (21 Dec), on the phone only. Grey, like a folder's name: they aren't a status. */
+.pin-mark { flex: none; align-self: center; width: 0.75rem; height: 0.75rem; margin-right: -0.375rem;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cg transform='rotate(40 8 8)'%3E%3Cpath d='M5.5 2h5v1.2l-.8.8v3l2.1 2.1v1.3H4.2V9.1L6.3 7V4l-.8-.8z' fill='%23A0A8B3'/%3E%3Cpath d='M8 10.4v4' stroke='%23A0A8B3' stroke-width='1.4' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") no-repeat center / contain; }
+.pin-head { display: inline-flex; align-items: center; gap: 0.375rem; }
+.pin-head::before { content: ""; width: 0.8125rem; height: 0.8125rem;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cg transform='rotate(40 8 8)'%3E%3Cpath d='M5.5 2h5v1.2l-.8.8v3l2.1 2.1v1.3H4.2V9.1L6.3 7V4l-.8-.8z' fill='%23A0A8B3'/%3E%3Cpath d='M8 10.4v4' stroke='%23A0A8B3' stroke-width='1.4' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") no-repeat center / contain; }
+.arch-name { display: inline-flex; align-items: center; gap: 0.5rem; }
+.arch-name::before { content: ""; flex: none; width: 0.9375rem; height: 0.9375rem;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cg fill='none' stroke='%23A0A8B3' stroke-width='1.4' stroke-linejoin='round'%3E%3Crect x='1.5' y='2.5' width='13' height='3.5' rx='.8'/%3E%3Cpath d='M2.6 6v7h10.8V6'/%3E%3Cpath d='M6.3 8.8h3.4' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E") no-repeat center / contain; }
+.arch-folder { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: 2.75rem; padding: 0.25rem 0.25rem 0.25rem 1.125rem; background: transparent; border: none; text-align: left; }
+.arch-folder-name { flex: 1; min-width: 0; color: var(--text2); font-size: 0.8125rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card.dim .title { color: var(--text2); }
+.card.dim .status { opacity: 0.75; }
+.move-sub:empty { display: none; }
+.move-sub:empty + .move-acts { margin-top: 0.75rem; }   /* a held chat's name, then its rows */
+.move-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move-act { font-weight: 600; }
+.mo-icon { flex: none; width: 1.125rem; height: 1.125rem; background: no-repeat center / contain; }
+.mo-icon.pin { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cg transform='rotate(40 8 8)'%3E%3Cpath d='M5.5 2h5v1.2l-.8.8v3l2.1 2.1v1.3H4.2V9.1L6.3 7V4l-.8-.8z' fill='%23F2F4F7'/%3E%3Cpath d='M8 10.4v4' stroke='%23F2F4F7' stroke-width='1.4' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E"); }
+.mo-icon.box { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cg fill='none' stroke='%23F2F4F7' stroke-width='1.4' stroke-linejoin='round'%3E%3Crect x='1.5' y='2.5' width='13' height='3.5' rx='.8'/%3E%3Cpath d='M2.6 6v7h10.8V6'/%3E%3Cpath d='M6.3 8.8h3.4' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E"); }
+.move-label { font-size: 0.8125rem; font-weight: 600; color: var(--text2); margin: 1rem 0.25rem 0.5rem; }
+.move-note { font-size: 0.8125rem; color: var(--text2); margin: 0.25rem 0.25rem 0.5rem; }
 .folder-body .card:last-child { margin-bottom: 0.25rem; }
 
 /* ---- a chat ---- */
@@ -330,6 +365,13 @@ body.composing .view { padding-bottom: calc(var(--composer-h, 4rem) + 1rem); }
 .att-ic.photos { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Cpath d='M2 4h22v18H2z' fill='none' stroke='%23F2F4F7' stroke-width='1.8' stroke-linejoin='round'/%3E%3Cpath d='M4 19l6-6 4 4 3-3 5 5' fill='none' stroke='%23F2F4F7' stroke-width='1.6' stroke-linejoin='round'/%3E%3Ccircle cx='18' cy='10' r='2.2' fill='%23F2F4F7'/%3E%3C/svg%3E"); }
 .att-ic.camera { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Cpath d='M2 7h22v15H2zM8 7l2-3h6l2 3' fill='none' stroke='%23F2F4F7' stroke-width='1.8' stroke-linejoin='round'/%3E%3Ccircle cx='13' cy='14.5' r='4.2' fill='none' stroke='%23F2F4F7' stroke-width='1.8'/%3E%3C/svg%3E"); }
 .att-ic .adoc-ic { width: 1.25rem; height: 1.625rem; }
+/* the / list (FEATURES #47): the chat's skills by name, above the box; five rows, then it scrolls */
+.skill-pop { position: absolute; left: 0.75rem; right: 0.75rem; bottom: calc(100% + 0.125rem); max-height: 15.125rem; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; padding: 0.375rem 0; background: var(--raised); border: 1px solid var(--line); border-radius: 1rem; }
+.skill-pop::-webkit-scrollbar { display: none; }
+.skill-row { display: flex; align-items: center; width: 100%; height: 2.875rem; padding: 0 1rem; border: none; background: none; color: var(--text); font: inherit; font-size: 1rem; font-weight: 600; text-align: left; }
+.skill-row + .skill-row { background: linear-gradient(var(--line), var(--line)) no-repeat 1rem 0 / calc(100% - 2rem) 1px; }
+.skill-row:active { background-color: var(--line); }
+.sk-slash { color: var(--text3); margin-right: 0.25rem; }
 .attach-chips { display: flex; flex-wrap: nowrap; gap: 0.5rem; margin-bottom: 0.5rem; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
 .attach-chips::-webkit-scrollbar { display: none; }
 .achip { flex: none; display: inline-flex; align-items: center; gap: 0.5rem; max-width: 100%; background: var(--raised); border-radius: 0.625rem; padding: 0.3125rem 0.25rem 0.3125rem 0.3125rem; }
@@ -407,7 +449,7 @@ body.composing .tucked { bottom: calc(var(--composer-h, 4rem) + 0.75rem); }
    still 48 px tall, through an invisible frame around the switch */
 .switch { width: 2.5rem; height: 1.5rem; border-radius: 0.75rem; background: var(--surface); border: 1.5px solid var(--edge); padding: 0; position: relative; flex: none; transition: background .2s; }
 .switch::after { content: ""; position: absolute; inset: -0.75rem -0.375rem; }
-/* the knob is one size on and off (12 Dec, his ask): 17 px, 2 px inside the track all round; on, it
+/* the knob is one size on and off (12 Dec): 17 px, 2 px inside the track all round; on, it
    slides right and turns white */
 .switch .knob { position: absolute; top: 50%; left: 0.125rem; width: 1.0625rem; height: 1.0625rem; margin-top: -0.53125rem; border-radius: 50%; background: var(--text3); transition: transform .2s, background .2s; }
 .switch.on { background: var(--green); border-color: var(--green); }
@@ -471,6 +513,17 @@ body.composing .tucked { bottom: calc(var(--composer-h, 4rem) + 0.75rem); }
 .drawer-sub { font-size: 0.8125rem; font-weight: 600; color: var(--text2); padding: 0.875rem 0.75rem 0.375rem; }
 .drawer-sub:first-child { padding-top: 2px; }
 .drawer-sub.fresh { color: var(--green); }
+/* the Mac's battery on the right of the Projects line (18 Dec): grey, amber at 20% or less on battery, a bolt
+   when plugged in */
+.drawer-head, .drawer-sub { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.dbat { display: inline-flex; align-items: center; gap: 0.375rem; color: var(--text2); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; }
+.dbat.low { color: var(--amber); }
+.dbat-mac { color: var(--text2); }
+.dbat-i { position: relative; flex: none; box-sizing: border-box; width: 1.0625rem; height: 0.5625rem; margin-right: 0.125rem; border: 1.3px solid currentColor; border-radius: 0.15rem; }
+.dbat-i::after { content: ""; position: absolute; top: 50%; right: -0.25rem; width: 0.125rem; height: 0.25rem; margin-top: -0.125rem; border-radius: 0 1px 1px 0; background: currentColor; }
+.dbat-i i { position: absolute; left: 1.5px; top: 1.5px; bottom: 1.5px; border-radius: 1px; background: currentColor; }
+.dbat-i.plug i { display: none; }
+.dbat-i.plug { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M9.5 1.5 5 9h3.5L7 14.5 11.5 7H8z' fill='%23A0A8B3'/%3E%3C/svg%3E") no-repeat center / 0.5rem; }
 .drawer-sub.interrupted { color: var(--red); }
 .dnews { display: grid; grid-template-columns: 1rem 1fr; column-gap: 0.625rem; width: 100%; min-height: 3rem; padding: 0.375rem 0.75rem; background: transparent; border: none; border-radius: 0.75rem; text-align: left; color: var(--text); }
 .dnews:active { background: var(--surface); }

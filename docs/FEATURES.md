@@ -7,10 +7,9 @@ in [TIMELINE.md](TIMELINE.md).
 | # | Feature | State | Date |
 |---|---|---|---|
 | 1 | Accept or reject Kiro's file reviews from the phone | Next | 10 Dec |
-| 3 | Every approval on the phone, not just commands | Needs your decision | 7 Dec |
+| 3 | Every approval on the phone, not just commands | Tabled | 18 Dec |
 | 5 | A licence for the code | Tabled | 11 Dec |
 | 6 | New chats from the phone | Later | 11 Dec |
-| 37 | The chips slide up into the header as you scroll | Later | 11 Dec |
 | 7 | Tailscale instead of a tunnel | On hold | 7 Dec |
 | 40 | A cleaner Needs you card, with a draining bar | On hold | 12 Dec |
 | 8 | Home screen: what needs you first | Built | 11 Dec |
@@ -47,9 +46,13 @@ in [TIMELINE.md](TIMELINE.md).
 | 45 | Other workspaces' new replies, in the side menu | Built | 15 Dec |
 | 2 | PDFs and other documents with a message | Built | 17 Dec |
 | 46 | Voice prompts, after WhatsApp | Built | 17 Dec |
+| 37 | The chips slide up into the header as you scroll | Built | 18 Dec |
+| 47 | Skills from the message box, as in Kiro's / list | Built | 17 Dec |
+| 48 | The Mac's battery in the side menu, and an alert when it runs low | Built | 18 Dec |
+| 49 | Pin and archive chats, and archive whole folders, on the phone | Built | 21 Dec |
 | 31 | Renaming chats from the phone | Not doing | 7 Dec |
 | 32 | Allow / Reject on the alert itself | Not doing | 7 Dec |
-| 33 | ngrok for the tunnel on this Mac | Not doing | 7 Dec |
+| 33 | ngrok for the tunnel | Not doing | 7 Dec |
 | 34 | A named tunnel, or a GitHub pointer page | Not doing | 10 Dec |
 | 35 | Approval shortcuts | Not doing | by 7 Dec |
 
@@ -64,34 +67,27 @@ in [TIMELINE.md](TIMELINE.md).
 - **First:** check how Kiro records a finished review, and that an add-on can accept for one chat.
 - **Meanwhile:** Autopilot ("Accept file changes") in chats you leave running skips the review.
 
-## Needs your decision
-
-### 3. Every approval on the phone, not just commands (since 7 Dec)
-- **Now:** only shell commands come to the phone. While a workspace's approvals are on, two kinds
-  of approval still ask on the laptop: file changes outside that workspace's folder, and changes
-  to Kiro's own agent, hook, power and workflow files.
-- **Choice 1:** A (recommended): turn those down at once, and the phone shows "Turned down". B:
-  answer them from the phone through an add-on, not proven to work yet.
-- **Choice 2:** file changes inside the workspace: keep running without asking (recommended),
-  send every change to the phone, or ask only where your normal Kiro rules would.
-- **To go ahead:** reply with your picks, for example "A, keep", and "build it".
-
 ## Tabled
 
+### 3. Every approval on the phone, not just commands (7 Dec; tabled 18 Dec)
+- **Now:** only shell commands come to the phone. While a workspace's approvals are on, a few
+  kinds of prompt still ask on the laptop: reading or listing files outside the workspace,
+  fetching a web page, loading a skill, and changes to Kiro's own agent, hook, power and workflow
+  files (18 such prompts in the week to 17 Dec).
+- **Options when it comes back:** A: turn those down at once, and the phone shows "Turned down"
+  (it would turn down loading a skill too, so skills would stop working in a chat). B: answer them
+  from the phone through an add-on, not proven to work yet. Or keep them on the laptop.
+- **Tabled** until the other open items are settled.
+
 ### 5. A licence for the code (11 Dec)
-- The repo has none, and the Session Folders add-on says UNLICENSED. You said: "well look at
-  license later still refining this for now".
+- The repo has none yet, and the Session Folders add-on says UNLICENSED. Left until the app
+  settles.
 
 ## Later
 
 ### 6. New chats from the phone (11 Dec)
 - Messages only go to existing chats, in a workspace a Kiro window has open. Starting a new chat
   isn't looked into yet.
-
-### 37. The chips slide up into the header as you scroll (11 Dec)
-- Option A of the header proposal: as you scroll, the name fades and the four chips shrink and
-  slide in between ☰ and the dots, so only one row stays on top. You said: "lets do B simpler
-  scroll and if wanna explore the other scroll well do that later on". B is built (36).
 
 ## On hold
 
@@ -100,20 +96,15 @@ in [TIMELINE.md](TIMELINE.md).
   install on the Mac, so it's on hold; the free tunnel (25) covers away from home.
 
 ### 40. A cleaner Needs you card, with a draining bar (12 Dec)
-- **You said:** "the needs you chat notification feels a little too big", then "can you put the
-  line drain vertically?", "the full ember coloring feels like it's too much", and asked for a
-  version with the bar along the bottom too.
+- **Why:** the first Needs you card felt too big and too loud: a tall card with an amber edge and
+  amber all over.
 - **Where it got to:** a grey card as tall as a chat card, light ✓ and ✕ circles, and a thin amber
-  bar that drains as the time runs out. Every version is compared in
-  `backup/mocks/needs-card-compare.svg` (the earlier steps: `needs-card.svg`,
-  `needs-card-vertical.svg`, `needs-card-quiet.svg`). Asked to choose, my pick was 1: only the bar
-  and the countdown amber, with the bar on the left edge.
-- **On hold:** you started a full redesign in another chat ("once that's done we could merge
-  ideas"), so this waits and gets merged with it. The bar needs the server to send each
-  command's full wait, so building it restarts the server once.
+  bar that drains as the time runs out. The pick then: only the bar and the countdown amber, with
+  the bar on the left edge.
+- **On hold:** waiting for a fuller redesign of the home list, to be merged with it. The bar needs
+  the server to send each command's full wait, so building it restarts the server once.
 - **Done meanwhile (12 Dec):** the size. The card is as tall as a chat card, with the name cut
-  short to fit ("the session name overflows and goes into dots"), and ✓ and ✕ as big as the
-  card allows ("take the whole available space just not create more space"). See 8.
+  short to fit, and ✓ and ✕ as big as the card allows without making it taller. See 8.
 
 ## Built
 
@@ -121,19 +112,18 @@ in [TIMELINE.md](TIMELINE.md).
 - **8. Home screen: what needs you first (11 Dec).** The workspace's name, "N commands need you"
   in amber, then each waiting command with a countdown and a tick and a cross that answer it at
   once. Then what's working, then your folders. Since 12 Dec a waiting command's card is the
-  same height as a chat card (your idea): the chat's name, cut with … when needed, and the time
-  left on the top line, the command under them, and ✓ and ✕ on the right as big as the card
-  allows ("take the whole available space just not create more space"). The draining bar and
-  the colour ideas wait for the full redesign (40). Since 17 Dec, while two or more commands
-  wait, the Needs you line has an amber "Approve all" in the Needs you chip's font, with no
-  background behind it. One tap allows the commands it showed when your finger went down; one that arrives
-  meanwhile keeps waiting for its own ✓.
+  same height as a chat card: the chat's name, cut with … when needed, and the time left on the
+  top line, the command under them, and ✓ and ✕ on the right as big as the card allows without
+  making it taller. The draining bar and the colour ideas wait for the full redesign (40). Since
+  17 Dec, while two or more commands wait, the Needs you line has an amber "Approve all" in the
+  Needs you chip's font, with no background behind it. One tap allows the commands it showed
+  when your finger went down; one that arrives meanwhile keeps waiting for its own ✓.
 - **9. Chats in your folders (by 5 Dec; new look 11 Dec).** Grouped into your Session Folders,
   with filters All, Active, Needs you and Drafts. Each chat has one status line in its colour.
 - **10. Chat view (by 5 Dec; steps folded and a cleaner top bar 11 Dec).** Messages with bold,
   code and lists, and Read more on long ones. A turn's steps fold into one line you can open.
   Code blocks wrap instead of scrolling sideways, and a copy button in their corner copies one
-  in a tap, on home Wi-Fi and through the tunnel (12 Dec: "i cant scroll to copy it properly").
+  in a tap, on home Wi-Fi and through the tunnel (12 Dec).
   The bar at the top is version A of the 11 Dec proposal: a 17 px name, Android's ← arrow, a
   blue spinner or an amber dot before the status, "Finished just now" and then "Finished 4 min
   ago", and the chat fading out under the bar instead of a line. The two dots on the right are
@@ -141,19 +131,25 @@ in [TIMELINE.md](TIMELINE.md).
 - **11. Every workspace in the side menu (by 5 Dec).** Tap ☰ or swipe from the left edge. Each
   workspace shows its chats, its days left, and On, Off or View only.
 - **12. "New reply" (11 Dec).** A chat Kiro finished stays green until you open it on the phone.
-- **38. A chat's pictures and write-ups (11 Dec; you picked A with B).** Never inside a message
-  ("i dont need svgs to appear like in chat directly"). A card under the message that made one,
-  with a small preview and its name. Tap it for full screen: pinch or double-tap to zoom, swipe
-  for the chat's other pictures, swipe down or Android's back to close, and Save (a drawing as a
-  PNG, so it opens in your gallery). Write-ups open as a page, with their tables. The picture
-  button in a chat's top bar shows how many it made and lists them all, newest first.
+- **38. A chat's pictures and write-ups (11 Dec).** Never inside a message. A card under the
+  message that made one, with a small preview and its name. Tap it for full screen: pinch or
+  double-tap to zoom, swipe for the chat's other pictures, swipe down or Android's back to close,
+  and Save (a drawing as a PNG, so it opens in your gallery). Write-ups open as a page, with their
+  tables. The picture button in a chat's top bar shows how many it made and lists them all,
+  newest first.
 - **36. Home header (11 Dec).** The workspace button is the same size as ☰, with two dots and no
   words: Approvals on the left, Prompting on the right. Green when on, a grey ring when off, a
   faint ring when the Mac hasn't enabled it. Tapping it opens the same switches, which have the
   same dots beside them; since 12 Dec they're smaller (40 x 24 px, were 52 x 32, with the same
-  tap area), their knob is one size on and off, and the rows are evenly spaced. The workspace's name sits right under the buttons, the chips are
-  centred, and they stay at the top as you scroll. Once the big name scrolls away, it shows small
-  next to ☰ with what needs you.
+  tap area), their knob is one size on and off, and the rows are evenly spaced. The workspace's
+  name sits right under the buttons and the chips are centred; as you scroll, the chips rise
+  into the header (37).
+- **37. The chips rise into the header as you scroll (18 Dec; proposed 11 Dec).** As the list
+  scrolls, the big name fades and the four chips rise with it, shrinking as they go, until they
+  sit in one row between ☰ and the dots. It follows your finger both ways. In the small chips a
+  count shows only when it's above 0, and the amber Needs you chip says what needs you. Each
+  keeps a 48 px tall tap area. The row never covers ☰ or the dots; on a phone too narrow for it,
+  it scrolls sideways.
 
 **Approving**
 - **13. Allow or Reject a command (by 5 Dec; fuller sheet 11 Dec; 3 minutes 11 Dec).** The sheet
@@ -166,7 +162,7 @@ in [TIMELINE.md](TIMELINE.md).
   screen still turns off, and closing the lid still sleeps it.
 - **16. Fixes (7 Dec).** An unanswered command no longer runs after 60 seconds, and Kiro's memory
   tool no longer shows up as a command.
-- **39. Away timer (12 Dec; "yes this is perfect build it").** For the metro: the Away row in the
+- **39. Away timer (12 Dec).** For when you're out: the Away row in the
   two-dot sheet starts a timer for every workspace (30 min, 1 h, 1 h 30, 2 h or 3 h). While it
   runs, a command waits for the phone until it ends instead of 3 minutes (3 minutes at least),
   including one already waiting. Allow and Reject work as always. Since 12 Dec the row has a
@@ -175,7 +171,7 @@ in [TIMELINE.md](TIMELINE.md).
   clock sits by the two dots and "Away until 12:24" under the home screen's name. When it ends or you stop it, a command that has had its 3 minutes asks on the
   laptop. It runs on the Mac, so it keeps going while the phone has no signal; a server restart
   ends it.
-- **43. "Sent to laptop" (14 Dec; "rose build it").** When nobody answers on the phone in time
+- **43. "Sent to laptop" (14 Dec).** When nobody answers on the phone in time
   (3 minutes, or the end of the away timer), or approvals go off while a command waits, the
   command asks on the laptop. The chat then moves to its own rose (`#F778BA`) section, "On the
   laptop", right after Needs you, and its card says "Sent to laptop · approve it at the Mac" with
@@ -186,9 +182,8 @@ in [TIMELINE.md](TIMELINE.md).
   and the chat goes back to Working. If the chat is open on the phone when its command goes, a
   rose note says "Sent to laptop. Approve it at the Mac." Only Kiro Phone's own laptop prompts
   count; Kiro's other laptop prompts look as before. After a server restart the row still shows,
-  without the command. Renders: `backup/mocks/sent-to-laptop.svg` and
-  `backup/mocks/sent-to-laptop-colours.svg`.
-- **44. "Interrupted" (14 Dec; "lets go ahead with interrupted / build it").** When Kiro gives up
+  without the command.
+- **44. "Interrupted" (14 Dec).** When Kiro gives up
   on a chat mid-turn (its red dot on the laptop, often a lost connection), the chat moves to a red
   (`#FF6B6B`) section, "Interrupted", right after Needs you, and its line reads "Interrupted · "
   and its last words. The summary under the workspace's name starts with "1 interrupted". It
@@ -198,13 +193,16 @@ in [TIMELINE.md](TIMELINE.md).
   prompt; only where the message box can send). The phone alert says "Interrupted. Tap to open
   it." with a warning sign. A Stop never shows as Interrupted: Kiro records the two endings
   differently ("cancelled" and "error"). The first time it ran, chats interrupted more than a day
-  earlier counted as already seen, so nothing old turned red. Renders:
-  `backup/mocks/all-states.svg` and `backup/mocks/didnt-finish.svg`.
-- **45. Other workspaces' new replies, in the side menu (15 Dec; "let's do the C and the green dot").**
+  earlier counted as already seen, so nothing old turned red. Since 17 Dec a chat Kiro was working
+  on when the Kiro app quit (Cmd+Q, a crash or an update) shows as Interrupted too, with the same
+  alert, instead of Working for ever with Send greyed: Kiro leaves such a chat marked as running,
+  so the phone checks whether the chat has changed since Kiro last started. A Kiro window reloaded
+  on its own isn't caught this way.
+- **45. Other workspaces' new replies, in the side menu (15 Dec).**
   At the top of the side menu: the other workspaces' interrupted chats (red), then their new replies
   (green), newest first, each with its workspace and how long ago; a tap opens the chat in its
   workspace. Their workspaces' dots turn red or green the same way, and the menu button gets a small
-  green dot while another workspace has one. Render: `backup/mocks/drawer-done.svg`.
+  green dot while another workspace has one.
 
 **Folders**
 - **17. Move a chat to another folder (7 Dec).** Press and hold a chat, pick a folder; Undo puts it
@@ -212,15 +210,26 @@ in [TIMELINE.md](TIMELINE.md).
 - **18. Make a folder from the phone (10 Dec).** "+ New folder" at the end of that list. Renaming
   and deleting folders stay in Kiro.
 - **19. The Session Folders add-on, in the repo (11 Dec).** `./setup --folders` installs it.
+- **49. Pin and archive, on the phone only (21 Dec).** Hold a chat for Pin Session and Archive
+  Session (Unpin Session and Unarchive Session when it is), above Move to folder. Pinned chats get
+  a grey Pinned group above your folders; one that waits, works or has a new reply shows there as
+  usual, with a small pin. Archived chats leave their folders for a grey Archived group at the very
+  end, shut until you open it, and Unarchive Session puts a chat back in its folder. Hold a
+  folder's name for Archive Folder, which archives its chats at that moment; in Archived, tap that
+  folder for Unarchive Folder, which brings them all back. A chat made in the folder later still
+  shows. An archived chat with a command waiting still shows in Needs you, and one that runs again
+  leaves the archive by itself. A chat is pinned or archived, never both. Kept on the Mac in a file
+  only the phone uses, so Agent Focus and Session Folders on the laptop don't change, and it's the
+  same on home Wi-Fi, through the tunnel and in both phone apps. Without Session Folders, a hold
+  offers Pin and Archive only.
 
 **Talking to chats**
 - **20. Send a message to a chat (10 Dec; 100 a day from 11 Dec).** A message box under an open
   chat, with a Prompting switch per workspace, enabled on the Mac with `prompting enable <name>`.
   Only in a workspace a Kiro window has open (since 13 Dec that window opens the chat first if it
   isn't open), while the chat isn't working and its approvals are on.
-- **4. Stop a chat (13 Dec; you asked 12 Dec: "being able to cancel and restore from phone would
-  be quite perfect").** A stop button on a Working chat's card (since 14 Dec its square is about
-  10 px in the 28 px circle, was 4 px: "the square gotta be bigger"), and in the chat the round button
+- **4. Stop a chat (13 Dec).** A stop button on a Working chat's card (since 14 Dec its square is
+  about 10 px in the 28 px circle, was 4 px), and in the chat the round button
   turns into a grey stop while Kiro works, with the same 10 px square since 14 Dec, was 8 px
   (holding it does nothing). One tap stops it, like
   the laptop's Stop, and the chat then shows "Stopped". It needs Prompting on and the bridge from
@@ -228,11 +237,10 @@ in [TIMELINE.md](TIMELINE.md).
   once (block every step of a chat, every approval off in one tap, cut off other networks) aren't
   built.
 - **41. Restore a chat (13 Dec).** Press and hold one of your messages for Copy and Restore.
-  Since 15 Dec holding Kiro's reply offers Copy too, for the whole reply ("i can't copy kiro
-  responses by long pressing"), and tapping a held message again lets it go. Restore takes the
-  chat back to before that message, as Restore does on the laptop ("Stop and restore?" while Kiro
-  works). A Kiro window that already shows the chat only shows the restore
-  properly after you quit and reopen Kiro (Cmd+Q), which you were okay with. Same needs as 4.
+  Since 15 Dec holding Kiro's reply offers Copy too, for the whole reply, and tapping a held
+  message again lets it go. Restore takes the chat back to before that message, as Restore does
+  on the laptop ("Stop and restore?" while Kiro works). A Kiro window that already shows the chat
+  only shows the restore properly after you quit and reopen Kiro (Cmd+Q). Same needs as 4.
 - **42. A restore on the Mac alerts "Restored" (13 Dec).** "Restored on your Mac." instead of
   "Finished", nothing for a restore made from the phone, and a restore never counts as a new
   reply. A chat restored on the laptop looks the same on the phone.
@@ -246,29 +254,36 @@ in [TIMELINE.md](TIMELINE.md).
   of each picture from the moment it's attached, and an upload whose connection drops is tried once
   more by itself. Not yet tried with Native Alpha's file picker. Since 17 Dec pictures come from the
   paperclip's sheet (2): holding the round button records your voice instead (46).
-- **2. Documents with a message (17 Dec; you asked 16 Dec, picked from the renders and said "i like
-  the blue let's start implementing").** A paperclip inside the message box opens Document, Photos
-  and Camera. PDF, Word (.docx, .doc, .rtf) and text files go with a message: 3 files at most with
-  pictures, 20 MB each (pictures stay at 10 MB). A document waits as a chip with its kind on a grey
-  page ("4 pages · 1.2 MB" for a PDF), and shows in the chat by its name. The Mac saves each PDF and
-  Word file with a text copy beside it, made with macOS's own tools, and the message names the copy,
-  because Kiro can't open PDF or Word files itself; a PDF page with no text (a scan) is saved as a
-  picture. A document waiting counts as a draft ("Draft: 1 file").
-- **46. Voice into words (17 Dec; blue, not red: "red feels wrong because thats for interrupted
-  texts").** With nothing to send, the round button is the mic. Hold it and talk: the box turns
-  blue, with a dot, the time and your words as you say them. Let go and the words wait in the box,
+- **2. Documents with a message (17 Dec).** A paperclip inside the message box opens Document,
+  Photos and Camera. PDF, Word (.docx, .doc, .rtf) and text files go with a message: 3 files at
+  most with pictures, 20 MB each (pictures stay at 10 MB). A document waits as a chip with its kind
+  on a grey page ("4 pages · 1.2 MB" for a PDF), and shows in the chat by its name. The Mac saves
+  each PDF and Word file with a text copy beside it, made with macOS's own tools, and the message
+  names the copy, because Kiro can't open PDF or Word files itself; a PDF page with no text (a
+  scan) is saved as a picture. A document waiting counts as a draft ("Draft: 1 file").
+- **46. Voice into words (17 Dec).** With nothing to send, the round button is the mic. Hold it
+  and talk: the box turns blue (not red, which means Interrupted), with a dot, the time and your
+  words as you say them. Let go and the words wait in the box,
   its edge blue, for you to check and send. Slide left to cancel, or up to lock it and talk with
   your hands free, then tap it to finish. A quick tap says "Hold to talk." The phone's own speech
   recognition (Chrome's, the same as voice typing) turns speech into words, two minutes at a time.
   Only on the tunnel's https address: Chrome doesn't let a page use the mic on the home address
   (http), where the round button is a greyed arrow until you type. Not tried yet on the phone
   itself, nor in Native Alpha.
+- **47. Skills from the message box (17 Dec; names only).**
+  Type / first in the box and the skills that chat can use pop up above it, by name: your own
+  (`~/.kiro/skills`) and the workspace's (`.kiro/skills`), five rows, then the list scrolls.
+  Typing narrows it, and a tap puts /name and a space in the box, keeping the keyboard up. The
+  chat on the Mac runs the skill as when it's typed there: the laptop sends a /skill as the same
+  plain words, and the chat loads the skill itself. Skills only; Kiro's own list also has steering
+  files, agents and workflows.
 
 **Alerts**
 - **23. Phone alerts (7 Dec; checked on the phone 8 Dec).** Through ntfy, the moment a command
   waits, and when a chat finishes, asks you something, stops on an error, waits on a laptop
   prompt or goes quiet for 20 minutes. Tapping one opens the chat in Chrome. Alerts never carry
-  the command.
+  the command. On a network that inspects web traffic, alerts use the Mac's own certificates;
+  since 18 Dec any the Mac is set never to trust are left out.
 
 **Reaching the Mac**
 - **24. Home Wi-Fi and your phone's hotspot (home Wi-Fi by 5 Dec; hotspot 7 Dec).** Sign in once
@@ -280,21 +295,28 @@ in [TIMELINE.md](TIMELINE.md).
   a 48-hour key, made on the Mac with `approvals key`.
 - **27. Log out (7 Dec; in the side menu 11 Dec).** Away from home, it takes the phone back to the
   key screen. Approvals stay as they are.
+- **48. The Mac's battery (18 Dec).** On the right of the side menu's Projects line: "Mac 86% · 20 h
+  left" with a small battery, grey, amber at 20% or less on battery, and a bolt with "charging" or
+  "plugged in" when it's plugged in. Not on the home screen, whose line under the name is full
+  enough. An alert comes at 20% and again at 10% while it's on battery, each once until it's been
+  plugged in, while some workspace's approvals are on: a Mac that runs out can't be reached. The
+  Mac reads it itself with macOS's pmset every 30 seconds; a Mac with no battery shows nothing.
 
 **Setting up**
 - **28. Starts at login, restarts itself (10 Dec).** The server and the tunnel start when you log
   in, and start again if they stop.
 - **29. Anyone can set it up (11 Dec).** Any folder, `./setup`, settings in `local.json`, folders
   optional. The side menu notes a Kiro version it hasn't been tested with.
-- **30. On GitHub (7 Dec).** A private repo. A check before every commit stops private names,
-  addresses and keys from going in.
+- **30. On GitHub (7 Dec).** A check before every commit stops private names, addresses and keys
+  from going in.
 
 ## Not doing
 
 - **31. Renaming chats from the phone (7 Dec).** You rename them in Kiro.
 - **32. Allow / Reject on the alert itself (7 Dec).** Tapping the alert opens the chat with Allow
   and Reject up instead, so the push service never handles an approval.
-- **33. ngrok for the tunnel on this Mac (7 Dec).** The Mac's security software deletes it.
+- **33. ngrok for the tunnel (7 Dec).** Security software on some work Macs deletes it as soon as
+  it's downloaded.
 - **34. A named tunnel, or a GitHub pointer page (10 Dec).** The free quick tunnel was chosen
   instead. A named tunnel, about $11 a year for a domain, stays the fallback.
 - **35. Approval shortcuts (by 7 Dec).** Sending only unexpected commands to the phone, "Allow all

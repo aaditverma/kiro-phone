@@ -55,6 +55,8 @@ const timeline = [{ id: "m1", who: "kiro", text: "Done.", ago: "3d ago" }];
 const savedDrafts = {};
 const uploads = [];   // every upload: its Content-Type and name
 const prompts = [];
+const skillCalls = [];   // every /api/skills the page asked
+let skillsReply = null;  // what the Mac answers; null: an older server without the list (404)
 function reply(data, status) { status = status || 200; return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) }); }
 function fetch(url, opts) {
   if (opts && opts.method === "POST") {
@@ -75,6 +77,7 @@ function fetch(url, opts) {
     return reply({ id: "c1", title: "Refund page", state: "idle", ago: "3d ago", project: "mn", projectName: "main", timeline,
                    send: { show: "box", can: true }, draft: savedDrafts.c1 || "", canStop: false });
   }
+  if (url.indexOf("/api/skills?") === 0) { skillCalls.push(url); return skillsReply ? reply(skillsReply) : reply({ error: "not found" }, 404); }
   return Promise.reject(new Error("unexpected " + url));
 }
 const stateNow = () => ({ approvals: true, on: ["mn"], arming: [], pending: [], promptOn: ["mn"], promptable: ["mn"], promptLeft: 20 });
@@ -296,6 +299,41 @@ function letGo() { b().fire("pointerup", {}); b().onclick(); }
   check("...on a page with PDF on it; a picture as before", mf.length === 2 && mf[0].children[0].getAttribute("data-ext") === "PDF"
         && mf[1].className === "mfile" && mf[1].textContent === "shot.png", mf.map((m) => m.className));
   check("...and the words above them stay as typed", ctx.splitAttached(timeline[1].text).text === "what does section 3 say?");
+
+  // 13. the / list (FEATURES #47): type / first and the chat's skills pop up, by name
+  const rows = () => find(byId["skill-pop"], "skill-row").map((r) => r.textContent);
+  skillsReply = { skills: ["adversarial-review", "brainstorming", "code-cleanup", "other-chats", "ui-design"] };
+  type(""); type("/"); await flush();
+  check("/ first in the box: the chat's skills pop up, by name", byId["skill-pop"].hidden === false
+        && JSON.stringify(rows()) === JSON.stringify(skillsReply.skills.map((n) => "/" + n)), rows());
+  check("...asked of the Mac, for this chat", skillCalls.length === 1 && skillCalls[0] === "/api/skills?chat=c1", skillCalls);
+  type("/co");
+  check("typing narrows it", JSON.stringify(rows()) === '["/code-cleanup"]', rows());
+  type("/chat");
+  check("...names that start with it come first, then names that have it", JSON.stringify(rows()) === '["/other-chats"]', rows());
+  type("/zz");
+  check("nothing matches: no list", byId["skill-pop"].hidden === true);
+  type("/co");
+  find(byId["skill-pop"], "skill-row")[0].onclick(); await flush();
+  check("a tap puts /name and a space in the box, and the list goes", byId["compose-text"].value === "/code-cleanup "
+        && byId["skill-pop"].hidden === true, byId["compose-text"].value);
+  check("...ready to send", b().className === "compose-send ready", b().className);
+  type("/code-cleanup look at web/app.js");
+  check("past the name: no list", byId["skill-pop"].hidden === true);
+  type("look at the /co");
+  check("a / later in the message: no list", byId["skill-pop"].hidden === true);
+  type("/");
+  check("the list is kept a minute: not asked again", skillCalls.length === 1 && byId["skill-pop"].hidden === false, skillCalls.length);
+  byId.clip.onclick();
+  check("the paperclip's sheet and the list never show together", byId["skill-pop"].hidden === true && byId["att-sheet"].hidden === false);
+  byId["att-scrim"].onclick(); type("/");
+  ctx.closeDetail(); await flush();
+  check("leaving the chat closes the list", byId["skill-pop"].hidden === true);
+  ctx.openDetail("c1"); await flush(); await flush();
+  skillsReply = null; ctx.skillsBy = {};
+  type(""); type("/"); await flush();
+  check("an older Mac without the list: nothing pops up", byId["skill-pop"].hidden === true && skillCalls.length === 2, skillCalls.length);
+  type("");
 
   console.log(fails ? "FAILED: " + fails : "PASS");
   process.exit(fails ? 1 : 0);

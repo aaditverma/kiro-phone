@@ -89,7 +89,10 @@ const cards = (byId) => byId.list.children.filter((e) => e.className === "card")
     byId["hero-name"].textContent + " / " + byId["hero-sum"].textContent);
   const card = cards(byId)[0];
   card.oncontextmenu({ preventDefault() {} });
-  check("no Session Folders: a long press opens nothing", (byId["move-sheet"] || { className: "" }).className.indexOf("open") < 0);
+  // since 21 Dec a hold offers Pin Session and Archive Session; without Session Folders, no Move to folder
+  const actsNoF = ((byId["move-acts"] || {}).children || []).map((e) => (e.children && e.children.length ? e.children.map((c) => c.textContent).join("") : e.textContent));
+  check("no Session Folders: a long press offers Pin and Archive, no Move to folder", (byId["move-sheet"] || { className: "" }).className.indexOf("open") >= 0
+        && JSON.stringify(actsNoF) === JSON.stringify(["Pin Session", "Archive Session"]) && !((byId["move-list"] || {}).children || []).length, JSON.stringify(actsNoF));
   check("no Session Folders: a tap still opens the chat", typeof card.onclick === "function");
 
   // 2. Session Folders installed: exactly as before

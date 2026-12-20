@@ -103,8 +103,8 @@ they were noted. "Now → next" at the bottom is where things stand.
 - **Built:** an access-key wall in front of the app that only guards off-network (tunnel)
   requests — a 48-hour key the Mac generates and the phone types in. Disconnect became a
   logout. A start script is in place.
-- **Blocked:** the Mac's security software removed ngrok as soon as it was downloaded, so
-  ngrok can't be used on this Mac.
+- **Blocked:** the security software on the Mac it was built on removed ngrok as soon as it was
+  downloaded.
 - **Worked:** a Cloudflare quick tunnel, end to end: the phone signed in through it with
   the token and the key.
 - **Decided (10 Dec):** keep the free quick tunnel running at login, rather than pay for
@@ -230,7 +230,7 @@ they were noted. "Now → next" at the bottom is where things stand.
   - An unanswered command waits 3 minutes for the phone before it asks on the laptop (it was
     1 minute 50). Kiro's own limit on the check went up with it, to 200 seconds, so a command
     still never runs without an answer.
-  - An away timer, for the metro: while it runs, every command waits for the phone until it ends
+  - An away timer, for when you're out: while it runs, every command waits for the phone until it ends
     (3 hours at most) instead of going to the laptop after 3 minutes. It has its own switch in
     the two-dot sheet, which asks how long when turned on, and shows as a clock by the dots.
     Kiro's own limit on the check is now 3 h 10 min, so it still outlasts every wait.
@@ -315,6 +315,30 @@ they were noted. "Now → next" at the bottom is where things stand.
   the Needs you chip's font, with no background. One tap allows the commands it showed; one that
   arrives meanwhile keeps waiting. (A first version had to be held until it filled; one tap was
   cleaner.)
+- Skills: type / first in the message box and the chat's skills pop up by name, as in Kiro on the
+  laptop; a tap puts /name in the box, and the chat runs the skill as usual.
+
+### Phase 31: Kiro quitting mid-turn, and two fixes from the review (17 to 18 Dec)
+- **Why:** when the Kiro app quit while a chat was working, Kiro left that chat marked as running.
+  The reopened Kiro showed it idle, but the phone showed it as Working for ever, with Send greyed
+  and no Resume.
+- **Built:** a chat that hasn't changed since Kiro last started, or with Kiro not running, shows as
+  Interrupted with Resume, and alerts once. When the chat runs again it's Working as usual.
+- Alerts on a network that inspects web traffic no longer trust certificates the Mac is set never
+  to trust.
+- The README's tunnel step gets a fixed cloudflared version and checks its checksum before
+  unpacking it.
+- On the home screen the chips rise into the header as you scroll, between ☰ and the dots, so
+  only one row stays on top (the 11 Dec header proposal's option A).
+- The Mac's battery shows on the side menu's Projects line, and an alert comes at 20% and 10% on
+  battery. It was drawn on the home screen first, but that line is full enough already.
+
+### Phase 32: pin and archive on the phone (21 Dec)
+- **Why:** fewer chats to look past. Agent Focus pins chats on the laptop; the phone had no way to.
+- **Built:** hold a chat for Pin Session or Archive Session, and a folder's name for Archive Folder.
+  Pinned chats sit above the folders, archived ones in Archived at the end, and Unarchive brings a
+  chat or a whole folder back where it was. Kept on the Mac for the phone only, so the laptop's
+  folders and pins don't change.
 
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making

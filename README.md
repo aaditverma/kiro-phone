@@ -126,13 +126,21 @@ For when the phone and the Mac are on different networks, for example the Mac at
 mobile data. This uses a free Cloudflare quick tunnel: no account and no domain.
 
 **1. Get `cloudflared`** into `~/kiro-phone`. On a work computer, check first that tunnel programs
-are allowed: some security software deletes them.
+are allowed: some security software deletes them. This gets version 2026.12.0, the one Kiro Phone
+was tested with, and before running it checks with macOS that it's signed by Cloudflare (Apple's
+code signing, Cloudflare's team ID 68WVV388M8). If it isn't, it's deleted and nothing runs.
 
 ```bash
 cd ~/kiro-phone && curl -fsSL -o cloudflared.tgz \
-  "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-$(uname -m | sed s/x86_64/amd64/).tgz" \
-  && tar -xzf cloudflared.tgz && rm cloudflared.tgz && ./cloudflared --version
+  "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-darwin-$(uname -m | sed s/x86_64/amd64/).tgz" \
+  && tar -xzf cloudflared.tgz && rm cloudflared.tgz \
+  && { codesign --verify --strict cloudflared && codesign -dv cloudflared 2>&1 | grep -q '^TeamIdentifier=68WVV388M8$' \
+       || { echo "cloudflared isn't signed by Cloudflare, so it was deleted"; rm -f cloudflared; false; }; } \
+  && ./cloudflared --version
 ```
+
+For a newer version, change `2026.12.0` in the link to one from Cloudflare's
+[releases page](https://github.com/cloudflare/cloudflared/releases).
 
 **2. Start the tunnel, now and at every login.** A login item runs it and restarts it if it stops.
 

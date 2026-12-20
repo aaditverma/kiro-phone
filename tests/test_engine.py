@@ -49,6 +49,7 @@ def gate(payload, port=PORT, proxy=False):
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     p.stdin.write(json.dumps(payload))
     p.stdin.close()
+    p.stdin = None   # already closed: Python 3.9's communicate() would try to flush it and fail
     return p
 
 

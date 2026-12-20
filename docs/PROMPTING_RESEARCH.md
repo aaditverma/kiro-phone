@@ -33,7 +33,7 @@ lists the command and output behind each claim as E1, E2, and so on.
 ## Phase 1 results (10 Dec 2026)
 
 You ran the test (`local.kiro-phone-probe@0.0.1`) from the kiro-phone window's Command Palette.
-Its log is `backup/prompt-probe/report.jsonl`.
+Its log was kept on the Mac it ran on.
 
 | Test | Result |
 |---|---|
@@ -445,8 +445,7 @@ default (you're away when this matters). Both can be added as options.
 ## (f) Evidence
 
 Commands were run from `~/kiro-phone` on 10 Dec 2026, between 13:01 and 14:25 local time. Long bundle
-searches ran as Python one-offs. Their full outputs are in `backup/prompting-research/step*.txt`,
-which git ignores. Paths are shortened to `~`. `A` stands for
+searches ran as Python one-offs; their full outputs stayed on that Mac, outside the repo. Paths are shortened to `~`. `A` stands for
 `/Applications/Kiro.app/Contents/Resources/app/extensions/kiro.kiro-agent`.
 
 **E1. Versions.**

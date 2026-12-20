@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interrupted, end to end (15 Dec 2026, his "it stays till we work on it"): a chat Kiro gave up on stays
+"""Interrupted, end to end (15 Dec 2026): a chat Kiro gave up on stays
 red after the phone opens it, and goes once the chat runs again. A throwaway server on its own port with
 one made-up chat; nothing real is touched."""
 import json

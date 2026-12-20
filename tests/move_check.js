@@ -119,8 +119,11 @@ function type(f, s) { f.input.value = s; f.input.oninput(); }
   // long-press / right-click opens the move sheet
   card.oncontextmenu({ preventDefault() {} });
   check("long-press opens the move sheet", sheetOpen());
-  check("sheet title is Move to folder", byId["move-title"].textContent === "Move to folder", byId["move-title"].textContent);
-  check("sheet names the chat", byId["move-sub"].textContent === "Dark mode", byId["move-sub"].textContent);
+  // since 21 Dec the sheet is titled with the chat, then Pin Session and Archive Session, then "Move to folder"
+  check("sheet title names the chat", byId["move-title"].textContent === "Dark mode", byId["move-title"].textContent);
+  const acts = () => (byId["move-acts"].children || []).map((e) => (e.children && e.children.length ? e.children.map((c) => c.textContent).join("") : e.textContent));
+  check("...then Pin Session, Archive Session and Move to folder", JSON.stringify(acts()) === JSON.stringify(["Pin Session", "Archive Session", "Move to folder"]),
+        JSON.stringify(acts()));
   const opts = moveOptions();
   check("lists the project's folders, No folder and New folder", opts.length === 4, opts.map(optLabel));
   check("options are the two folders, No folder, then New folder",
@@ -211,8 +214,8 @@ function type(f, s) { f.input.value = s; f.input.oninput(); }
   ctx.openMove(c);
   moveOptions()[moveOptions().length - 1].onclick();
   form().back.onclick();
-  check("Back returns to the folder list", byId["move-title"].textContent === "Move to folder"
-    && byId["move-sub"].textContent === "Dark mode" && moveOptions().length === 4, byId["move-title"].textContent);
+  check("Back returns to the folder list", byId["move-title"].textContent === "Dark mode"
+    && byId["move-acts"].hidden === false && moveOptions().length === 4, byId["move-title"].textContent);
   ctx.closeMove();
 
   // a save failure keeps the sheet open with the reason under the field

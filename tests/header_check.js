@@ -59,6 +59,7 @@ function reply(data, status) {
   status = status || 200;
   return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) });
 }
+let BATTERY = null;   // the Mac's battery as the server sends it (none before section 9)
 function fetch(url, opts) {
   if (opts && opts.method === "POST") {
     const body = JSON.parse(opts.body || "{}");
@@ -74,7 +75,7 @@ function fetch(url, opts) {
     return reply({});
   }
   gets.push(url);
-  if (url === "/api/projects") return reply({ projects: projectsNow(), news: NEWS });
+  if (url === "/api/projects") return reply({ projects: projectsNow(), news: NEWS, battery: BATTERY });
   if (url.indexOf("/api/chats") === 0) {
     const key = decodeURIComponent(url.split("project=")[1] || "") || "mn";
     const p = PROJECTS.find((x) => x.key === key);
@@ -237,6 +238,36 @@ function check(name, ok, info) {
   await flush();
   check("nothing new elsewhere: no list, no dot, the heading back", !byId.projects.children.some((k) => (k.className || "").indexOf("dnews") === 0)
         && byId["menu-dot"].hidden === true && byId["drawer-head"].hidden === false);
+
+  // 9. the Mac's battery on the right of the Projects line (18 Dec)
+  const headBat = () => (byId["drawer-head"].children || []).find((c) => (c.className || "").indexOf("dbat") === 0) || null;
+  check("a server that sends no battery: nothing on the Projects line", byId["drawer-head"].textContent === "Projects" && !headBat(), byId["drawer-head"].textContent);
+  BATTERY = { pct: 86, onBattery: true, charging: false, minutes: 1200, label: "86% \u00B7 20 h left" };
+  ctx.pollProjects(); await flush();
+  let bt = headBat();
+  check("on battery: \"Mac 86% \u00B7 20 h left\" on the Projects line, in grey", !!bt && bt.className === "dbat" && bt.textContent === "Mac86% \u00B7 20 h left"
+        && byId["drawer-head"].textContent.indexOf("Projects") === 0, bt && bt.className + " " + bt.textContent);
+  check("...for a screen reader: \"Mac battery: 86% \u00B7 20 h left\"", !!bt && bt.getAttribute("aria-label") === "Mac battery: 86% \u00B7 20 h left");
+  const icon = bt && bt.children[1];
+  check("...its icon filled as far as it's charged", !!icon && icon.className === "dbat-i" && icon.children[0].style.width === "calc((100% - 3px) * 0.86)",
+        icon && JSON.stringify([icon.className, icon.children[0].style]));
+  BATTERY = { pct: 18, onBattery: true, charging: false, minutes: 120, label: "18% \u00B7 2 h left" };
+  ctx.pollProjects(); await flush();
+  check("20% or less on battery: amber", headBat() && headBat().className === "dbat low", headBat() && headBat().className);
+  BATTERY = { pct: 15, onBattery: false, charging: true, minutes: null, label: "15% \u00B7 charging" };
+  ctx.pollProjects(); await flush();
+  bt = headBat();
+  check("plugged in: a bolt, not amber, even when low", !!bt && bt.className === "dbat" && bt.children[1].className === "dbat-i plug"
+        && bt.textContent === "Mac15% \u00B7 charging", bt && bt.className + " " + bt.children[1].className);
+  NEWS = [{ id: "n9", title: "Login dropdown", kind: "reply", ago: "4m ago", project: "ab", projectName: "alpha" }];
+  ctx.pollProjects(); await flush();
+  const projHead = byId.projects.children.find((k) => k.className === "drawer-sub" && k.textContent.indexOf("Projects") === 0);
+  check("with news from other workspaces: the battery moves with the Projects line", !!projHead && projHead.children.some((c) => c.className === "dbat")
+        && byId["drawer-head"].hidden === true && !headBat(), projHead && projHead.textContent);
+  NEWS = [];
+  BATTERY = null;
+  ctx.pollProjects(); await flush();
+  check("a Mac with no battery: nothing again", byId["drawer-head"].textContent === "Projects" && !headBat(), byId["drawer-head"].textContent);
 
   console.log(fails.length ? "\n" + fails.length + " FAILED" : "\nALL PASSED");
   process.exit(fails.length ? 1 : 0);
