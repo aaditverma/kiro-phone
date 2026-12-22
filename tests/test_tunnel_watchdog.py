@@ -68,6 +68,11 @@ fake_caf = os.path.join(tmp, "fake-caffeinate")
 open(fake_caf, "w").write("#!/usr/bin/env python3\nimport sys, time\n"
                           "open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\ntime.sleep(600)\n" % caf_log)
 os.chmod(fake_caf, 0o755)
+NOSLEEP = os.path.join(tmp, "sleep-off")   # while this file exists, the fake pmset says sleep is switched off
+fake_pmset = os.path.join(tmp, "fake-pmset")
+open(fake_pmset, "w").write("#!/usr/bin/env python3\nimport os\nprint('System-wide power settings:')\n"
+                            "print(' SleepDisabled\\t\\t' + ('1' if os.path.exists(%r) else '0'))\n" % NOSLEEP)
+os.chmod(fake_pmset, 0o755)
 LID = os.path.join(tmp, "lid-closed")   # while this file exists, the fake lid reads closed
 fake_lid = os.path.join(tmp, "fake-ioreg")
 open(fake_lid, "w").write("#!/usr/bin/env python3\nimport os\n"
@@ -138,7 +143,7 @@ env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KI
            KIRO_PHONE_TUNNEL_POLL="0.2", KIRO_PHONE_TUNNEL_WAIT="0",
            KIRO_PHONE_TUNNEL_LOG=LOG, KIRO_PHONE_TUNNEL_RESTART=fake_restart,
            KIRO_PHONE_TUNNEL_RESTART_GAP=str(GAP), KIRO_PHONE_TUNNEL_FORGOTTEN_FOR="0.6",
-           KIRO_PHONE_TUNNEL_LID=fake_lid)
+           KIRO_PHONE_TUNNEL_LID=fake_lid, KIRO_PHONE_TUNNEL_SLEEP=fake_pmset)
 srv = None
 try:
     # --- the watchdog's timing rule on its own: made-up times, its real settings (a look every
@@ -217,6 +222,14 @@ try:
     check("a refusal from before the restart doesn't count", stays(lambda: restarts() == 1, 1.0), restarts())
     log(GONE)
     check("...a new one after the gap restarts it again", wait_for(lambda: restarts() == 2, 4), restarts())
+    # the lid ignore (22 Dec): with sleep switched off, a closed lid doesn't sleep the Mac, so it restarts then too
+    log(NEW_RUN)
+    time.sleep(GAP)
+    open(LID, "w").close()
+    open(NOSLEEP, "w").close()
+    log(GONE)
+    check("lid closed but sleep switched off (pmset disablesleep 1): cloudflared restarted",
+          wait_for(lambda: restarts() == 3, 4), restarts())
 finally:
     if srv is not None:
         srv.terminate()

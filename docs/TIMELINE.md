@@ -339,6 +339,8 @@ they were noted. "Now → next" at the bottom is where things stand.
   Pinned chats sit above the folders, archived ones in Archived at the end, and Unarchive brings a
   chat or a whole folder back where it was. Kept on the Mac for the phone only, so the laptop's
   folders and pins don't change.
+- With the Mac's sleep switched off by an admin (`sudo pmset -a disablesleep 1`), a closed lid no
+  longer sleeps it, so Kiro Phone replaces a dropped tunnel with the lid closed too (22 Dec).
 
 ### Now → next
 - **Now:** viewing, per-workspace approvals (also from the home list), moving chats, making

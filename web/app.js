@@ -412,6 +412,72 @@ function approveAll(ids) {
     pollList();
   });
 }
+// Resume all (21 Dec): Approve all's counterpart, in red on the Interrupted line, while Prompting is on
+// here (a chat's own Resume shows only where its message box can send). One tap sends "resume" into each
+// chat the line showed when the finger went down, one after another, the way each chat's own Resume
+// would; the button counts them off meanwhile. A chat that runs again or stops being interrupted before
+// its turn is left alone. One the Mac turns down is skipped, the rest still go, and a note at the end
+// says which and why.
+var RESUME_PID = "resume-all";
+var resumePress = null;   // { ids, at }: the chats shown when the finger went down on Resume all
+var resuming = null;      // { done, total } while Resume all is sending
+function canResumeHere() {
+  var k = currentKey();
+  return !!k && promptOnKeys.indexOf(k) >= 0 && promptLeftToday !== 0;
+}
+function resumeAllButton(chats) {
+  var ids = chats.map(function (c) { return c.id; });
+  var label = resuming ? "Resuming " + Math.min(resuming.done + 1, resuming.total) + " of " + resuming.total : "Resume all";
+  var b = text("button", "chip sec-all int-all", label);
+  b.setAttribute("data-pid", RESUME_PID);
+  b.setAttribute("aria-label", resuming ? label : "Resume all " + ids.length + (ids.length === 1 ? " chat" : " chats"));
+  b.disabled = !!resuming;
+  b.addEventListener("pointerdown", function () { resumePress = { ids: ids, at: Date.now() }; });
+  b.onclick = function (e) {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (b.disabled || resuming || pressedElsewhere(RESUME_PID)) return;
+    var use = resumePress && Date.now() - resumePress.at < 10000 ? resumePress.ids : ids;   // the list may have rebuilt meanwhile
+    resumePress = null;
+    resumeAll(use);
+  };
+  return b;
+}
+function resumeAll(ids) {
+  var titles = {}, failed = [];
+  (lastData.chats || []).forEach(function (c) { titles[c.id] = c.title; });
+  resuming = { done: 0, total: ids.length };
+  if (openId === null) renderList(lastData);
+  function stillCut(id) {   // by the latest list (a chat not in it, after a switch of workspace, still goes)
+    var c = (lastData.chats || []).filter(function (x) { return x.id === id; })[0];
+    return !c || (c.interrupted && c.state !== "working");
+  }
+  function next() {
+    if (resuming.done >= ids.length) return finish();
+    var id = ids[resuming.done];
+    if (!stillCut(id)) { resuming.done++; return next(); }
+    post("/api/prompt", { chatId: id, text: "resume" })
+      .catch(function (e) { failed.push({ id: id, why: friendly(e, "Couldn't send it.") }); })
+      .then(function () {
+        resuming.done++;
+        if (openId === null) renderList(lastData);
+        pollList();
+        next();
+      });
+  }
+  function finish() {
+    resuming = null;
+    if (failed.length === 1) {
+      showToast("\u201C" + (titles[failed[0].id] || "A chat") + "\u201D didn't resume: " + failed[0].why);
+    } else if (failed.length) {
+      var same = failed.every(function (f) { return f.why === failed[0].why; });
+      showToast(failed.length + " chats didn't resume" + (same ? ": " + failed[0].why : ". Open one to see why."));
+    }
+    if (openId === null) renderList(lastData);
+    pollState();
+    pollList();
+  }
+  next();
+}
 
 function tick() {
   countdowns.forEach(paintClock);
@@ -1096,7 +1162,9 @@ function renderHome(data) {
   // a chat Kiro gave up on mid-turn (its red dot on the laptop), until you open it on the phone or it runs again
   var cut = chats.filter(function (c) { return !used[c.id] && c.state !== "working" && c.interrupted && !c.archived; });
   if (cut.length) {
-    frag.appendChild(secHead("Interrupted", "interrupted"));
+    var cutHead = secHead("Interrupted", "interrupted");
+    if (resuming || canResumeHere()) { cutHead.className += " has-all"; cutHead.appendChild(resumeAllButton(cut)); }
+    frag.appendChild(cutHead);
     cut.forEach(function (c) { frag.appendChild(makeCard(c)); used[c.id] = true; });
   }
   // a chat that just answered, until you open it on the phone: right under Needs you, so it isn't down in a folder

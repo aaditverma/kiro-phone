@@ -156,6 +156,12 @@ alert brings you each new one, and while the tunnel is up, alert taps open it. T
 awake with its lid open. While Kiro Phone runs, it won't fall asleep on its own, and when
 Cloudflare drops the tunnel, a new one starts by itself.
 
+To keep it running with the lid closed (in a bag), an admin can switch the Mac's sleep off with
+`sudo pmset -a disablesleep 1`, and back on with `sudo pmset -a disablesleep 0`. While it's off, the
+Mac never sleeps, so it gets warm and uses its battery faster; switch it on only while you're away.
+Kiro Phone then also starts a new tunnel with the lid closed. `pmset -g | grep -i sleepdisabled`
+shows `SleepDisabled 1` while it's off.
+
 **3. (you) Make an access key before you leave.** It lasts 48 hours, and only the Mac can make a
 new one. Run it yourself: it prints the key.
 

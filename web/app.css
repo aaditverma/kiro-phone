@@ -129,6 +129,8 @@ body.composing .view { padding-bottom: calc(var(--composer-h, 4rem) + 1rem); }
 /* Interrupted: Kiro gave up mid-turn (its red dot on the laptop) */
 .sec-head.interrupted, .hs-interrupted, .sub.interrupted { color: var(--red); }
 .hs-interrupted { font-weight: 600; }
+/* Resume all, on the Interrupted line (21 Dec): Approve all's counterpart, in the line's red */
+.chip.sec-all.int-all { flex: none; background: none; padding: 0 0.375rem 0 0.75rem; margin: -0.5rem 0; color: var(--red); }
 .status.interrupted .st-lead { color: var(--red); }
 .int-note { display: flex; align-items: center; gap: 0.75rem; background: rgba(255, 107, 107, .12); border: 1px solid rgba(255, 107, 107, .35); border-radius: 0.875rem; padding: 0.75rem 0.875rem; }
 .int-note::before { content: ""; flex: none; width: 1.25rem; height: 1.25rem; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.5' fill='%23FF6B6B'/%3E%3Cpath d='M8 4.4v4.4' stroke='%23000' stroke-width='1.7' stroke-linecap='round'/%3E%3Ccircle cx='8' cy='11.4' r='1' fill='%23000'/%3E%3C/svg%3E") no-repeat center / contain; }

@@ -69,7 +69,8 @@ const posts = [];
 const uploads = [];
 const promptRefusals = [];   // each entry makes the next /api/prompt fail with that message
 let detail = null;
-const stateNow = () => ({ approvals: true, on: ["mn"], arming: [], pending: PENDING, promptOn: ["mn"], promptable: ["mn"], promptLeft: 20 });
+let PROMPT_ON = ["mn"];
+const stateNow = () => ({ approvals: true, on: ["mn"], arming: [], pending: PENDING, promptOn: PROMPT_ON, promptable: ["mn"], promptLeft: 20 });
 function reply(data, status) { status = status || 200; return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) }); }
 function fetch(url, opts) {
   if (opts && opts.method === "POST") {
@@ -150,8 +151,10 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   const ti = ctx.lastData.chats.find((x) => x.id === "i1");
   ti.interrupted = true;
   ctx.renderList(ctx.lastData); await flush();
-  check("Interrupted: its own red group right under Needs you", JSON.stringify(heads().slice(0, 3)) === JSON.stringify(["Needs you", "Interrupted", "New reply"])
-        && find(byId.list, "sec-head").some((e) => e.textContent === "Interrupted" && e.className === "sec-head interrupted"), JSON.stringify(heads()));
+  // (its line also holds Resume all here, while Prompting is on: see 2c2)
+  const headWords = () => heads().map((h) => h.replace(/Resume all$/, ""));
+  check("Interrupted: its own red group right under Needs you", JSON.stringify(headWords().slice(0, 3)) === JSON.stringify(["Needs you", "Interrupted", "New reply"])
+        && find(byId.list, "sec-head").some((e) => e._text === "Interrupted" && e.className.indexOf("sec-head interrupted") === 0), JSON.stringify(heads()));
   check("...its line is red: Interrupted, then its last words", lineOf("Install Tailscale").className === "status interrupted"
         && lineOf("Install Tailscale").textContent === "Interrupted \u00B7 Pushed to GitHub.", lineOf("Install Tailscale").textContent);
   check("...and the count under the name comes first, in red", byId["hero-sum"].children[0] && byId["hero-sum"].children[0].className === "hs-interrupted"
@@ -283,6 +286,64 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
         && find(byId.list, "wcard").length === 1 && !allBtn(), JSON.stringify(PENDING.map((p) => p.id)));
   PENDING = [];
   ctx.pollState(); ctx.pollList(); await flush();
+
+  // 2c2. Resume all (21 Dec), Approve all's counterpart on the Interrupted line: while one or more chats
+  // are interrupted and Prompting is on here. One tap sends "resume" into each chat it showed, one after
+  // another; one that runs again meanwhile is left alone, and one the Mac turns down is named at the end.
+  const cutHead = () => find(byId.list, "sec-head").find((e) => e.className.indexOf("sec-head interrupted") === 0);
+  const resumeBtn = () => (cutHead() ? find(cutHead(), "int-all")[0] || null : null);
+  const resumes = () => posts.filter((p) => p.url === "/api/prompt" && p.body.text === "resume");
+  const setCut = (ids) => CHATS.forEach((c) => { if (ids.includes(c.id)) { c.interrupted = true; c.state = "idle"; } else delete c.interrupted; });
+  setCut(["i1"]);
+  ctx.pollState(); ctx.pollList(); await flush();
+  const rb1 = resumeBtn();
+  check("one chat interrupted: \"Resume all\" on the Interrupted line", !!rb1 && rb1.textContent === "Resume all"
+        && cutHead().className === "sec-head interrupted has-all" && rb1.getAttribute("aria-label") === "Resume all 1 chat",
+        cutHead() && cutHead().className + " | " + cutHead().textContent);
+  check("...in the Interrupted line's red, the Approve all shape (its own class, no amber chip)", !!rb1 && rb1.className === "chip sec-all int-all", rb1 && rb1.className);
+  PROMPT_ON = [];
+  ctx.pollState(); ctx.pollList(); await flush();
+  check("Prompting off here: no Resume all (the line stays)", !!cutHead() && !resumeBtn(), cutHead() && cutHead().textContent);
+  PROMPT_ON = ["mn"];
+  setCut(["i1", "d2", "n1"]);
+  ctx.pollState(); ctx.pollList(); await flush();
+  check("three interrupted: it says so to a screen reader", !!resumeBtn() && resumeBtn().getAttribute("aria-label") === "Resume all 3 chats",
+        resumeBtn() && resumeBtn().getAttribute("aria-label"));
+  const r0 = resumes().length;
+  const elsewhere = new El("", "button"); elsewhere.setAttribute("data-pid", "somewhere-else");
+  fingerDown(elsewhere);                                        // the finger went down on another button...
+  resumeBtn().onclick({ stopPropagation() {} }); await flush(); // ...and the click lands on Resume all
+  await new Promise((r) => setTimeout(r, 10));
+  check("a press that began elsewhere doesn't resume them", resumes().length === r0, JSON.stringify(resumes().slice(r0).map((p) => p.body)));
+  press(resumeBtn());                                           // a proper press on Resume all...
+  CHATS.find((c) => c.id === "d2").state = "working";           // ...and one of them runs again (from the laptop) before the finger lifts
+  ctx.pollList(); await flush();
+  promptRefusals.push("Kiro is working. Send unlocks when it's done.");   // the Mac turns the first one down
+  resumeBtn().onclick({ stopPropagation() {} });
+  const during = resumeBtn();
+  check("while it sends: \"Resuming 1 of 3\", and it can't be tapped again", !!during && during.textContent === "Resuming 1 of 3" && during.disabled === true,
+        during && during.textContent + " | " + during.disabled);
+  await flush(); await flush();
+  const sent = resumes().slice(r0);
+  check("it sent \"resume\" to the chats it showed, in order, skipping the one running again", sent.map((p) => p.body.chatId).join() === "n1,i1",
+        JSON.stringify(sent.map((p) => p.body)));
+  check("...one turned down doesn't stop the rest, and the note names it and why",
+        byId["toast-msg"].textContent === "\u201CSign-in page fixes\u201D didn't resume: Kiro is working. Send unlocks when it's done.", byId["toast-msg"].textContent);
+  check("...then the button is back to \"Resume all\"", !!resumeBtn() && resumeBtn().textContent === "Resume all" && !resumeBtn().disabled,
+        resumeBtn() && resumeBtn().textContent);
+  promptRefusals.push("Couldn't reach Kiro on the Mac. Is this chat open in a Kiro window?", "Couldn't reach Kiro on the Mac. Is this chat open in a Kiro window?");
+  CHATS.find((c) => c.id === "d2").state = "idle";
+  setCut(["i1", "n1"]);
+  ctx.pollList(); await flush();
+  await new Promise((r) => setTimeout(r, 10));
+  press(resumeBtn());
+  resumeBtn().onclick({ stopPropagation() {} }); await flush(); await flush();
+  check("two turned down for the same reason: one note with the count and the reason",
+        byId["toast-msg"].textContent === "2 chats didn't resume: Couldn't reach Kiro on the Mac. Is this chat open in a Kiro window?", byId["toast-msg"].textContent);
+  setCut([]);
+  ctx.pollList(); await flush();
+  await new Promise((r) => setTimeout(r, 10));
+  check("nothing interrupted: no line and no Resume all", !cutHead() && !resumeBtn());
 
   // 2d. Pin Session, Archive Session and Archive Folder (21 Dec), on the phone only
   const mark = (id, f) => Object.assign(CHATS.find((x) => x.id === id), f);

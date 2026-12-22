@@ -173,7 +173,7 @@ TUNNEL_WAIT = float(os.environ.get("KIRO_PHONE_TUNNEL_WAIT", "180"))   # wait th
 # while (on 11 and 12 Dec, after about 15 minutes; about 10 minutes came back), and cloudflared
 # then retries the lost one forever. So when its log shows Cloudflare's "Tunnel not found",
 # nothing is connected, and that has lasted a minute with the Mac awake the whole time and its
-# lid open, restart it: a new address and its alert follow. A lost connection on its own (no
+# lid open (or closed, with sleep switched off), restart it: a new address and its alert follow. A lost connection on its own (no
 # internet, a short power cut) is left alone, because the same address can still come back. A
 # test server leaves the real tunnel alone unless both settings are given.
 TUNNEL_LOG = os.environ.get("KIRO_PHONE_TUNNEL_LOG") or (
@@ -184,6 +184,10 @@ TUNNEL_RESTART_GAP = float(os.environ.get("KIRO_PHONE_TUNNEL_RESTART_GAP", "600"
 TUNNEL_FORGOTTEN_FOR = float(os.environ.get("KIRO_PHONE_TUNNEL_FORGOTTEN_FOR", "60"))   # forgotten this long, awake
 TUNNEL_LID = os.environ.get("KIRO_PHONE_TUNNEL_LID",   # reads the lid; "" skips that check
                             "/usr/sbin/ioreg -r -k AppleClamshellState -d 1")
+# With sleep switched off (`sudo pmset -a disablesleep 1`, which needs an admin), a closed lid doesn't sleep the
+# Mac, so a forgotten tunnel is restarted with the lid closed too (22 Dec). Reads pmset's settings; "" (test
+# servers, unless given) counts as sleep on.
+TUNNEL_SLEEP = os.environ.get("KIRO_PHONE_TUNNEL_SLEEP", "" if _TEST_DIR else "/usr/bin/pmset -g")
 # Sending a prompt from the phone. A workspace can send only while it is enabled for
 # prompting from the Mac (`prompting enable <name>`, 7 days by default, lapses like
 # `approvals enable`) AND its Prompting switch is on (the phone's second footer switch)
@@ -3547,6 +3551,17 @@ def _lid_closed():
     return '"AppleClamshellState" = Yes' in r.stdout
 
 
+def _sleep_disabled():
+    """Whether system sleep is switched off (pmset's SleepDisabled 1): then a closed lid keeps the Mac awake."""
+    if not TUNNEL_SLEEP:
+        return False
+    try:
+        r = subprocess.run(TUNNEL_SLEEP.split(), capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return re.search(r"^\s*SleepDisabled\s+1\b", r.stdout, re.M) is not None
+
+
 def tunnel_watchdog():
     """Restart cloudflared once Cloudflare has forgotten its tunnel (see TUNNEL_LOG)."""
     if not (TUNNEL_STATUS and TUNNEL_LOG and TUNNEL_RESTART):
@@ -3555,7 +3570,7 @@ def tunnel_watchdog():
     now = time.time()
     if not _watchdog_due(bad, now, _awake_clock()) or now - TUNNEL["restarted"] < TUNNEL_RESTART_GAP:
         return False
-    if _lid_closed():
+    if _lid_closed() and not _sleep_disabled():
         TUNNEL["bad_since"] = 0.0   # count again once the lid is open
         return False
     TUNNEL["restarted"], TUNNEL["bad_since"] = now, 0.0

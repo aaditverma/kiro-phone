@@ -159,7 +159,9 @@ in [TIMELINE.md](TIMELINE.md).
   at a time with `approvals enable <name>` on the Mac. Switch each one on or off from the button
   at the top (36).
 - **15. Mac stays awake while Kiro Phone runs (7 Dec; approvals on or off since 12 Dec).** The
-  screen still turns off, and closing the lid still sleeps it.
+  screen still turns off, and closing the lid still sleeps it, unless an admin has switched sleep
+  off (`sudo pmset -a disablesleep 1`). Since 22 Dec, with sleep off, a tunnel Cloudflare dropped
+  is replaced with the lid closed too.
 - **16. Fixes (7 Dec).** An unanswered command no longer runs after 60 seconds, and Kiro's memory
   tool no longer shows up as a command.
 - **39. Away timer (12 Dec).** For when you're out: the Away row in the
@@ -197,7 +199,13 @@ in [TIMELINE.md](TIMELINE.md).
   on when the Kiro app quit (Cmd+Q, a crash or an update) shows as Interrupted too, with the same
   alert, instead of Working for ever with Send greyed: Kiro leaves such a chat marked as running,
   so the phone checks whether the chat has changed since Kiro last started. A Kiro window reloaded
-  on its own isn't caught this way.
+  on its own isn't caught this way. Since 21 Dec the Interrupted line has a red "Resume all", Approve
+  all's counterpart in the same shape, while one or more chats are interrupted and Prompting is on in
+  that workspace. One tap sends "resume" into each chat the line showed when your finger went down,
+  one after another, the way each chat's own Resume would (one prompt each), and the button reads
+  "Resuming 2 of 7" meanwhile. A chat that runs again before its turn is left alone. One the Mac
+  turns down is skipped, the rest still go, and a note at the end names it and says why. The phone
+  sends them itself, so they stop if the phone sleeps partway; tap it again for the rest.
 - **45. Other workspaces' new replies, in the side menu (15 Dec).**
   At the top of the side menu: the other workspaces' interrupted chats (red), then their new replies
   (green), newest first, each with its workspace and how long ago; a tap opens the chat in its
