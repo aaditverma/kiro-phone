@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A new chat from the phone (FEATURES #6, 23 Dec): the home list's new-chat state, POST /api/newchat handed only to
-a new-enough bridge in a Kiro window opened on that very workspace, the chat it reports, 3 a day, the first
+a new-enough bridge in a Kiro window opened on that very workspace, the chat it reports, the daily cap (10; 3 here, to keep it quick), the first
 message counted and labelled as from the phone, uploads and the / list by workspace. Its own port, token, sessions
 folder and state files; fake bridges; nothing real is touched."""
 import json
@@ -63,7 +63,7 @@ write_chat("sess_00000001-0000-4000-8000-000000000001", "an older chat")
 env = os.environ.copy()
 env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KIRO_PHONE_CAFFEINATE="",
            KIRO_PHONE_SESSIONS=sessions, KIRO_PHONE_PORT=PORT, KIRO_PHONE_TOKEN_FILE=os.path.join(tmp, "token"),
-           KIRO_PHONE_BRIDGE_FRESH="3", KIRO_PHONE_PROMPT_OFFER="1.5", KIRO_PHONE_NEWCHAT_WAIT="6",
+           KIRO_PHONE_BRIDGE_FRESH="3", KIRO_PHONE_NEWCHAT_DAILY="3", KIRO_PHONE_PROMPT_OFFER="1.5", KIRO_PHONE_NEWCHAT_WAIT="6",
            KIRO_PHONE_SKILLS=os.path.join(tmp, "skills-home"), KIRO_PHONE_LAYOUT=os.path.join(tmp, "layout.json"))
 srv = subprocess.Popen([sys.executable, "server.py"], cwd=APP, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def req(method, path, body=None, auth="token", raw=None, headers=None, timeout=20):
@@ -180,6 +180,9 @@ try:
           and st.get("note") == "Reload the projA window on the Mac first.", st)
     bridge("wnew00001", [projA], "0.1.7")
     st = state()
+    import re as _re
+    _src = open(os.path.join(APP, "server.py")).read()
+    check("the cap is 10 a day unless set otherwise", '"KIRO_PHONE_NEWCHAT_DAILY", "10"' in _src)
     check("a new-enough bridge on it: the button works, 3 of 3 left", st.get("can") is True and st.get("left") == 3
           and st.get("daily") == 3, st)
     s, r = req("POST", "/api/newchat", {"project": keyA, "text": "  "})

@@ -35,7 +35,7 @@ TESTS = [
     ("test_prompting.py", "prompting: Mac enable, switch rules, send checks, window hand-off, limit, lapse, restart"),
     ("test_laptop.py", "sent to laptop: no answer in time, its own state, the command in the chat, answered, approvals off"),
     ("test_batch_server.py", "batch: waiting command's countdown, New reply, drafts, screenshots"),
-    ("test_new_chat.py", "new chat from the phone: the button's state, only a window on that workspace starts it, 3 a day"),
+    ("test_new_chat.py", "new chat from the phone: the button's state, only a window on that workspace starts it, the daily cap (10)"),
     ("test_revert.py", "a restore on the laptop: the phone hides what the laptop hides"),
     ("test_open_first.py", "prompting into a chat no window has loaded: only a new bridge on its own folder opens it"),
     ("test_stop_restore.py", "Stop and Restore: the gate, jobs to a new bridge, old bridges refused, restore alerts, restore to the chat's window"),

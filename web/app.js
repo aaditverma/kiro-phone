@@ -1365,7 +1365,7 @@ function pollList() {
 }
 
 // ---- a new chat from the phone (FEATURES #6): the round button at the bottom right of the home list opens an
-// empty chat in this workspace; the first Send starts it in that workspace's Kiro window on the Mac, 3 a day ----
+// empty chat in this workspace; the first Send starts it in that workspace's Kiro window on the Mac, 10 a day ----
 var NEW_CHAT = "new";   // openId while you write a new chat's first message
 var justMade = null;    // the chat just started from here: the Mac may take a moment to show it
 function newChatState() { return (lastData && lastData.newChat) || { show: false }; }

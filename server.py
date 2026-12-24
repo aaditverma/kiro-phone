@@ -212,8 +212,9 @@ CONTROL_WAIT = float(os.environ.get("KIRO_PHONE_CONTROL_WAIT", "25"))     # seco
 CONTROL_MIN_BRIDGE = (0, 1, 3)   # Stop/Restore need a bridge at least this new (older ones can't do it)
 OPEN_MIN_BRIDGE = (0, 1, 4)      # a bridge this new opens a chat no window has loaded, then sends to it
 # A new chat from the phone (FEATURES #6, 23 Dec): the bridge in a Kiro window opened on that very workspace
-# runs Kiro's own New Chat (kiroAgent.sessions.create) and puts the first message in. 3 a day (his cap).
-NEWCHAT_DAILY = int(os.environ.get("KIRO_PHONE_NEWCHAT_DAILY", "3"))
+# runs Kiro's own New Chat (kiroAgent.sessions.create) and puts the first message in. 10 a day (his cap;
+# 3 until 24 Dec).
+NEWCHAT_DAILY = int(os.environ.get("KIRO_PHONE_NEWCHAT_DAILY", "10"))
 NEWCHAT_FILE = os.environ.get("KIRO_PHONE_NEWCHAT_FILE") or os.path.join(_TEST_DIR or ROOT, "newchats.json")
 NEWCHAT_MIN_BRIDGE = (0, 1, 7)   # a bridge this new can start a chat
 NEWCHAT_WAIT = float(os.environ.get("KIRO_PHONE_NEWCHAT_WAIT", "30"))     # seconds for a window to start it and take the words
