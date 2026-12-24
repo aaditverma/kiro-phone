@@ -72,7 +72,9 @@ let detail = null;
 let PROMPT_ON = ["mn"];
 const stateNow = () => ({ approvals: true, on: ["mn"], arming: [], pending: PENDING, promptOn: PROMPT_ON, promptable: ["mn"], promptLeft: 20 });
 function reply(data, status) { status = status || 200; return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) }); }
+const gets = [];
 function fetch(url, opts) {
+  if (!opts || opts.method !== "POST") gets.push(url);
   if (opts && opts.method === "POST") {
     if (url.indexOf("/api/upload?") === 0) {
       uploads.push({ url, name: decodeURIComponent(opts.headers["X-File-Name"]), type: opts.headers["Content-Type"], body: opts.body });
@@ -480,6 +482,17 @@ const chipOf = (label) => byId.chips.children.find((c) => c.textContent.indexOf(
   check("the message text keeps only your words", find(tl[0], "md")[0].textContent.indexOf("Attached") < 0);
   check("the chat header says what it's doing, in blue", byId.sub.className === "sub working" && byId.sub.textContent === "Running the tests"
         || byId.sub.textContent === "Working", byId.sub.className + " " + byId.sub.textContent);
+  // 4b. a page in the background doesn't ask for its chat (the Mac would count that as seeing its reply)
+  const chatAsks = () => gets.filter((u) => u.indexOf("/api/chat?") === 0).length;
+  const a0 = chatAsks();
+  ctx.pollDetail(); await flush();
+  check("in front: each poll asks the Mac for the chat", chatAsks() === a0 + 1, chatAsks() - a0);
+  document.hidden = true;
+  ctx.pollDetail(); ctx.pollDetail(); await flush();
+  check("in the background: no asks, so its New reply stays new", chatAsks() === a0 + 1, chatAsks() - a0);
+  document.hidden = false;
+  (document.listeners.visibilitychange || []).forEach((fn) => fn({})); await flush();
+  check("back in front: it asks at once", chatAsks() === a0 + 2, chatAsks() - a0);
 
   // 5. screenshots: picked, shown above the box, uploaded first, then named in the message
   const png = { name: "Screenshot 1.png", type: "image/png", size: 412000 };

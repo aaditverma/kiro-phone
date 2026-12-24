@@ -9,6 +9,7 @@ in [TIMELINE.md](TIMELINE.md).
 | 1 | Accept or reject Kiro's file reviews from the phone | Next | 10 Dec |
 | 3 | Every approval on the phone, not just commands | Tabled | 18 Dec |
 | 5 | A licence for the code | Tabled | 11 Dec |
+| 54 | Light mode | Tabled | 23 Dec |
 | 6 | New chats from the phone | Later | 11 Dec |
 | 7 | Tailscale instead of a tunnel | On hold | 7 Dec |
 | 40 | A cleaner Needs you card, with a draining bar | On hold | 12 Dec |
@@ -50,11 +51,15 @@ in [TIMELINE.md](TIMELINE.md).
 | 47 | Skills from the message box, as in Kiro's / list | Built | 17 Dec |
 | 48 | The Mac's battery in the side menu, and an alert when it runs low | Built | 18 Dec |
 | 49 | Pin and archive chats, and archive whole folders, on the phone | Built | 21 Dec |
+| 51 | Signing in away from home with an authenticator code; the access key lasts a week | Built | 22 Dec |
+| 52 | Kiro's ghost in the small moments: empty screens, the Mac out of reach, and more | Built | 23 Dec |
+| 53 | A Settings screen on the phone | Built | 24 Dec |
 | 31 | Renaming chats from the phone | Not doing | 7 Dec |
 | 32 | Allow / Reject on the alert itself | Not doing | 7 Dec |
 | 33 | ngrok for the tunnel | Not doing | 7 Dec |
 | 34 | A named tunnel, or a GitHub pointer page | Not doing | 10 Dec |
 | 35 | Approval shortcuts | Not doing | by 7 Dec |
+| 50 | Laptop chat-box drafts on the phone | Not doing | 22 Dec |
 
 ## Next
 
@@ -68,6 +73,11 @@ in [TIMELINE.md](TIMELINE.md).
 - **Meanwhile:** Autopilot ("Accept file changes") in chats you leave running skips the review.
 
 ## Tabled
+
+### 54. Light mode (23 Dec; tabled 23 Dec)
+- A light theme, with Settings' Theme row (Dark, Light, Match phone). Rendered with Settings (53):
+  a first colour swap shows the home screen, with spots still to fix (the Stop button on a
+  Working card nearly disappears). He tabled it to do on its own, apart from Settings.
 
 ### 3. Every approval on the phone, not just commands (7 Dec; tabled 18 Dec)
 - **Now:** only shell commands come to the phone. While a workspace's approvals are on, a few
@@ -131,6 +141,9 @@ in [TIMELINE.md](TIMELINE.md).
 - **11. Every workspace in the side menu (by 5 Dec).** Tap ☰ or swipe from the left edge. Each
   workspace shows its chats, its days left, and On, Off or View only.
 - **12. "New reply" (11 Dec).** A chat Kiro finished stays green until you open it on the phone.
+  Since 22 Dec only a page in front counts: a tab in the background stops asking for the chat it
+  has open. Before, a tab left on a chat (an alert's tap opens a new tab) kept asking every 3
+  seconds, and the Mac counted that as you opening it, so the reply never turned green.
 - **38. A chat's pictures and write-ups (11 Dec).** Never inside a message. A card under the
   message that made one, with a small preview and its name. Tap it for full screen: pinch or
   double-tap to zoom, swipe for the chat's other pictures, swipe down or Android's back to close,
@@ -199,7 +212,11 @@ in [TIMELINE.md](TIMELINE.md).
   on when the Kiro app quit (Cmd+Q, a crash or an update) shows as Interrupted too, with the same
   alert, instead of Working for ever with Send greyed: Kiro leaves such a chat marked as running,
   so the phone checks whether the chat has changed since Kiro last started. A Kiro window reloaded
-  on its own isn't caught this way. Since 21 Dec the Interrupted line has a red "Resume all", Approve
+  on its own isn't caught this way. Since 22 Dec such a chat stays Interrupted once Kiro reopens
+  it: Kiro then closes the turn itself as "cancelled" with `boundarySource` "recovered", which the
+  phone used to read as a Stop, so the chat dropped out of Interrupted. A turn longer than the
+  256 KB of the chat's file the list reads (its start further back) now shows Interrupted on the
+  list and in the side menu too, not only inside the chat, and gets its alert. Since 21 Dec the Interrupted line has a red "Resume all", Approve
   all's counterpart in the same shape, while one or more chats are interrupted and Prompting is on in
   that workspace. One tap sends "resume" into each chat the line showed when your finger went down,
   one after another, the way each chat's own Resume would (one prompt each), and the button reads
@@ -230,6 +247,50 @@ in [TIMELINE.md](TIMELINE.md).
   only the phone uses, so Agent Focus and Session Folders on the laptop don't change, and it's the
   same on home Wi-Fi, through the tunnel and in both phone apps. Without Session Folders, a hold
   offers Pin and Archive only.
+- **51. An authenticator code when you have no access key (22 Dec).** Away from home, when the
+  tunnel moves and you have no key, a 6-digit code from an authenticator app gets you in. Set it
+  up once at the Mac with `approvals authenticator` (a setup key typed into the app, then one of
+  its codes to confirm it); `approvals authenticator off` removes it. The key screen looks as it
+  always did: you type the code where the key goes, and nothing on the screen says codes work. A
+  right code signs you in and shows a new access key once, with Copy key, so the next new address
+  needs no code. Each code works once, a code 30 seconds either side of the Mac's clock counts,
+  and 5 wrong codes in a row pause codes for 15 minutes (your key still works meanwhile). A code
+  sign-in and a pause each send a phone alert. Codes only work through the tunnel. Kiro's ghost
+  checks what you typed (a key or a code, the same either way) after you tap Unlock: a magnifying
+  glass, then a thumbs up, a head shake while the box wobbles, or asleep until codes work again.
+  A tap skips its pauses, and with reduced motion it holds still. The access key now lasts a week
+  instead of 48 hours.
+- **52. Kiro's ghost in the small moments (23 Dec; his "free reign").** One set of poses in
+  `web/ghost.js`, the key screen's ghost drawn again in that style. Only where you'd otherwise see
+  nothing or wait, never on Needs you or an approval:
+  - Empty screens: tea on an empty Needs you, a book on an empty Active, a blank sheet and a pencil on
+    an empty Drafts, a wave when a workspace has no chats yet. Tap him: Boo!
+  - The Mac out of reach for 6 seconds (no answer, or the tunnel's 5xx page): a pill at the bottom,
+    the ghost with a torch, "Looking for your Mac…", then "Found it." when it answers. A refusal
+    (signed out, locked) doesn't show it.
+  - All of today's prompts used: the ghost out of breath beside the note.
+  - Resume all with every chat gone: "Resumed all 3 chats" with a thumbs up. Archived: he carries
+    it off in a box.
+  - Send: a blue arrow lifts off the button once the Mac takes the message.
+  - A new tunnel address: on the sign-in page he's moving house with a box.
+  - Hidden: tap the workspace's big name five times quickly and he flies across the screen.
+  He's hidden from screen readers, every loop keeps its place when the list redraws, and with the
+  phone set to reduce motion he holds still. Without `ghost.js` every moment still works, with no
+  ghost.
+- **53. Settings on the phone (rendered 23 Dec, built 24 Dec).** The side menu's bottom row is Log
+  out and Settings side by side, and the "Enable a workspace" line moved into Settings. On the
+  Settings screen, kept in each browser (Chrome and Samsung Internet each keep their own):
+  - **Look:** Text size (Default, Large, Largest), the whole app's text at once.
+  - **Motion:** Animations (Match phone, On, Off; Off holds everything still, the ghost too; On
+    moves even when the phone says reduce motion). Kiro's ghost on or off. His outfit, from a
+    sheet of six: Classic, Seasonal (a witch hat in late October, a Santa hat until 26 Dec, a party
+    hat on 31 Dec and 1 Jan, classic otherwise; the default), Party hat, Shades, Witch hat, Crown.
+  - **Feel:** Buzz when you hold (a chat, a message or the mic). Ask before Approve all (off by
+    default: on, the first tap says "Tap again" for 3 seconds).
+  - **On the Mac:** how to enable a workspace, this address with Copy (through the tunnel), and
+    the Mac's Kiro version.
+  - Not built yet, from the 23 Dec render: the Theme row (light mode is tabled, 54), and the rows
+    that need the server: phone alerts, quiet hours, the key's days left and the authenticator.
 
 **Talking to chats**
 - **20. Send a message to a chat (10 Dec; 100 a day from 11 Dec).** A message box under an open
@@ -329,3 +390,9 @@ in [TIMELINE.md](TIMELINE.md).
   instead. A named tunnel, about $11 a year for a domain, stays the fallback.
 - **35. Approval shortcuts (by 7 Dec).** Sending only unexpected commands to the phone, "Allow all
   from this chat", a strict mode, and blocking everything when the gate fails: all declined.
+- **50. Laptop chat-box drafts on the phone (21 Dec; dropped 22 Dec).** Kiro keeps what you type in
+  a laptop chat box only in the chat panel's memory (Kiro 1.6.42): it is never saved to disk, never
+  reaches the part of Kiro the bridge can talk to, and no Kiro command reads it. The only ways in
+  would be macOS Accessibility (needs a permission, sees only the chat on screen, breaks with
+  updates) or Kiro's debugging port (lets any program on the Mac control Kiro). Both declined.
+  Worth looking again if Kiro starts saving drafts.

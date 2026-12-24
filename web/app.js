@@ -12,6 +12,43 @@ var LONG_CHARS = 320;
 var openId = null;
 var timer = null;
 var filter = loadFilter();
+// ---- Settings (24 Dec): on this phone, kept in this browser (Chrome and Samsung Internet each keep
+// their own). No light mode: that's tabled on its own (FEATURES #54). ----
+var SETTINGS_KEY = "kp_settings";
+var SETTINGS_DEFAULT = { text: "default", motion: "phone", ghost: true, outfit: "seasonal", buzz: true, confirmAll: false };
+var TEXT_SIZES = { "default": "", large: "112.5%", largest: "125%" };
+var MOTIONS = ["phone", "on", "off"];
+var settings = loadSettings();
+function loadSettings() {
+  var saved = {};
+  try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") || {}; } catch (e) { saved = {}; }
+  var out = {};
+  Object.keys(SETTINGS_DEFAULT).forEach(function (k) { out[k] = typeof saved[k] === typeof SETTINGS_DEFAULT[k] ? saved[k] : SETTINGS_DEFAULT[k]; });
+  if (!Object.prototype.hasOwnProperty.call(TEXT_SIZES, out.text)) out.text = "default";
+  if (MOTIONS.indexOf(out.motion) < 0) out.motion = "phone";
+  return out;
+}
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) {} }
+function phoneCalm() {
+  try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (e) { return false; }
+}
+// Animations: Match phone follows the phone's own reduce-motion setting; On and Off override it.
+// html.calm holds everything still (app.css), the ghost too.
+function isCalm() { return settings.motion === "off" || (settings.motion === "phone" && phoneCalm()); }
+function applySettings() {
+  var root = document.documentElement;
+  if (root) {
+    if (root.style) root.style.fontSize = TEXT_SIZES[settings.text] || "";
+    if (root.classList) { if (isCalm()) root.classList.add("calm"); else root.classList.remove("calm"); }
+  }
+  if (typeof KPGhost !== "undefined" && KPGhost.setOutfit) KPGhost.setOutfit(settings.outfit);
+}
+applySettings();
+// Buzz when you hold a chat, a message or the mic, unless Settings says not to.
+function buzz() {
+  if (!settings.buzz) return;
+  try { if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(15); } catch (e) {}
+}
 var lastData = { chats: [], folders: [] };
 var collapsed = loadCollapsed();
 var expandedIds = new Set();
@@ -64,7 +101,67 @@ function loadProjectKey() { try { return localStorage.getItem("kp_project") || n
 function saveProjectKey() { try { if (projectKey) localStorage.setItem("kp_project", projectKey); } catch (e) {} }
 function setHeading() { el("heading").textContent = projectName || "Chats"; el("hero-name").textContent = projectName || "Chats"; }
 
-function setConn(ok) { el("conn").className = "conn " + (ok ? "ok" : "bad"); }
+function setConn(ok, e) {
+  el("conn").className = "conn " + (ok ? "ok" : "bad");
+  if (ok) { lostSince = 0; if (lostShown) lostFound(); return; }
+  if (!macOutOfReach(e)) return;   // a refusal (signed out, locked, not found) isn't the Mac being away
+  if (!lostSince) lostSince = Date.now();
+  if (!lostShown && Date.now() - lostSince >= LOST_AFTER) lostShow();
+}
+// ---- Kiro's ghost in the app's small moments (23 Dec): empty screens, the Mac out of reach, today's
+// prompts used up, Resume all done, a chat archived, a message sent, and one hidden fly-by. The poses
+// are ghost.js's own drawing (static SVG, never chat text, so innerHTML is safe here); if that file
+// didn't load, every moment goes on without him. Never on Needs you or an approval: those stay plain. ----
+function hasGhost() { return typeof KPGhost !== "undefined" && settings.ghost !== false; }
+var GHOST_CYCLE = 12000;   // every loop in app.css divides this, so a rebuilt list picks up where it was
+function ghostArt(name, cls) {
+  var s = text("span", "gart" + (cls ? " " + cls : ""));
+  s.setAttribute("aria-hidden", "true");
+  if (hasGhost()) s.innerHTML = KPGhost.svg(name);
+  if (s.style && s.style.setProperty) s.style.setProperty("--t", -(Date.now() % GHOST_CYCLE) + "ms");
+  return s;
+}
+// An empty screen: the ghost doing something fitting, over the words. A tap on him: Boo!
+function emptyState(msg, pose) {
+  var box = text("div", "empty");
+  if (hasGhost()) {
+    var g = ghostArt(pose, "empty-ghost");
+    g.addEventListener("click", function () {
+      if (g.booing) return;
+      g.booing = true;
+      g.innerHTML = KPGhost.svg("boo", "booing");
+      setTimeout(function () { g.booing = false; g.innerHTML = KPGhost.svg(pose); }, 700);
+    });
+    box.appendChild(g);
+  }
+  box.appendChild(text("div", "empty-msg", msg));
+  return box;
+}
+// The Mac out of reach: the ghost searching with a torch, once requests have failed for LOST_AFTER.
+// Back again: "Found it." for a moment. Through the tunnel a Mac that's away answers with a 5xx page.
+var LOST_AFTER = 6000, lostSince = 0, lostShown = false, lostTimer = null;
+function macOutOfReach(e) {
+  if (!e || e.name === "TypeError") return true;
+  var code = parseInt(e.message || "", 10);
+  return code >= 500 && code < 600;
+}
+function lostPill(pose, msg) {
+  el("lost-art").innerHTML = hasGhost() ? KPGhost.svg(pose) : "";
+  el("lost-msg").textContent = msg;
+  el("lost").className = "lost " + pose;
+  el("lost").hidden = false;
+}
+function lostShow() {
+  lostShown = true;
+  if (lostTimer) { clearTimeout(lostTimer); lostTimer = null; }
+  lostPill("search", "Looking for your Mac\u2026");
+}
+function lostFound() {
+  lostShown = false;
+  lostPill("found", "Found it.");
+  if (lostTimer) clearTimeout(lostTimer);
+  lostTimer = setTimeout(function () { lostTimer = null; el("lost").hidden = true; }, 1600);
+}
 
 function api(path) {
   return fetch(path, { credentials: "same-origin" }).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); });
@@ -233,7 +330,7 @@ function attachRestoreHold(elm, it) {
   // held: this press opened the bar, so the click that may follow when the finger lifts must not close it again
   var timer = null, sx = 0, sy = 0, held = false;
   function clear() { if (timer) { clearTimeout(timer); timer = null; } }
-  function go() { timer = null; held = true; try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {} enterSelect(it); }
+  function go() { timer = null; held = true; buzz(); enterSelect(it); }
   elm.addEventListener("pointerdown", function () { held = false; });
   elm.addEventListener("touchstart", function (e) { var t = e.touches[0]; held = false; sx = t.clientX; sy = t.clientY; timer = setTimeout(go, 500); }, { passive: true });
   elm.addEventListener("touchmove", function (e) { var t = e.touches[0]; if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) clear(); }, { passive: true });
@@ -377,15 +474,26 @@ function decideFromList(p, decision, a, r) {
 // seconds, so a press on a tick never lands here, and a press here never lands on a tick.
 var ALL_PID = "approve-all";
 var allPress = null;   // { ids, at }: the commands shown when the finger went down on Approve all
+var allArmed = 0;      // with Settings' "Ask before Approve all": when the first tap was (the second has 3 s)
+var ALL_CONFIRM_MS = 3000;
+function allAsking() { return settings.confirmAll && Date.now() - allArmed < ALL_CONFIRM_MS; }
 function approveAllButton(cmds) {
-  var b = text("button", "chip needs has sec-all", "Approve all");
+  var b = text("button", "chip needs has sec-all" + (allAsking() ? " asking" : ""), allAsking() ? "Tap again" : "Approve all");
   var ids = cmds.map(function (p) { return p.id; });
   b.setAttribute("data-pid", ALL_PID);
-  b.setAttribute("aria-label", "Approve all " + ids.length + " commands");
+  b.setAttribute("aria-label", (allAsking() ? "Tap again to approve all " : "Approve all ") + ids.length + " commands");
   b.addEventListener("pointerdown", function () { allPress = { ids: ids, at: Date.now() }; });
   b.onclick = function (e) {
     if (e && e.stopPropagation) e.stopPropagation();
     if (b.disabled || pressedElsewhere(ALL_PID)) return;
+    if (settings.confirmAll && !allAsking()) {   // the first tap only asks; the list redraws to say so, and again when it lapses
+      allArmed = Date.now();
+      allPress = null;
+      if (openId === null) renderList(lastData);
+      setTimeout(function () { if (openId === null && !allAsking()) renderList(lastData); }, ALL_CONFIRM_MS + 50);
+      return;
+    }
+    allArmed = 0;
     var use = allPress && Date.now() - allPress.at < 10000 ? allPress.ids : ids;   // the list may have rebuilt meanwhile
     allPress = null;
     b.disabled = true;
@@ -443,7 +551,7 @@ function resumeAllButton(chats) {
   return b;
 }
 function resumeAll(ids) {
-  var titles = {}, failed = [];
+  var titles = {}, failed = [], went = 0;
   (lastData.chats || []).forEach(function (c) { titles[c.id] = c.title; });
   resuming = { done: 0, total: ids.length };
   if (openId === null) renderList(lastData);
@@ -456,7 +564,7 @@ function resumeAll(ids) {
     var id = ids[resuming.done];
     if (!stillCut(id)) { resuming.done++; return next(); }
     post("/api/prompt", { chatId: id, text: "resume" })
-      .catch(function (e) { failed.push({ id: id, why: friendly(e, "Couldn't send it.") }); })
+      .then(function () { went++; }, function (e) { failed.push({ id: id, why: friendly(e, "Couldn't send it.") }); })
       .then(function () {
         resuming.done++;
         if (openId === null) renderList(lastData);
@@ -471,6 +579,8 @@ function resumeAll(ids) {
     } else if (failed.length) {
       var same = failed.every(function (f) { return f.why === failed[0].why; });
       showToast(failed.length + " chats didn't resume" + (same ? ": " + failed[0].why : ". Open one to see why."));
+    } else if (went) {
+      showToast(went === 1 ? "Resumed 1 chat" : "Resumed all " + went + " chats", null, "ghost-thumbs");
     }
     if (openId === null) renderList(lastData);
     pollState();
@@ -500,7 +610,7 @@ function attachLongPress(card, c) {
     var t = e.touches[0]; sx = t.clientX; sy = t.clientY;
     timer = setTimeout(function () {
       fired = true;   // (without Session Folders the sheet has Pin and Archive only)
-      try { if (window.navigator && navigator.vibrate) navigator.vibrate(15); } catch (err) {}
+      buzz();
       openMove(c);
     }, 500);
   }, { passive: true });
@@ -565,7 +675,7 @@ function setArchived(c, on) {
   post("/api/archive", { chatId: c.id, on: on }).then(function () {
     markChats(function (x) { return x.id === c.id; }, on ? { archived: true, archivedFolder: null, pinned: false } : { archived: false, archivedFolder: null });
     arranged();
-    if (on) showToast("Archived", function () { setArchived(c, false); });
+    if (on) showToast("Archived", function () { setArchived(c, false); }, "ghost-box");
   }).catch(function (e) { closeMove(); showToast(friendly(e, on ? "Couldn't archive it." : "Couldn't unarchive it."), null); });
 }
 // Hold a folder's name for Archive Folder; in Archived, tap or hold an archived folder for Unarchive Folder.
@@ -587,7 +697,7 @@ function setFolderArchived(f, on) {
     if (on) markChats(function (x) { return x.folderId === f.id && !x.archived; }, { archived: true, archivedFolder: mark, pinned: false });
     else markChats(function (x) { return x.archivedFolder === mark; }, { archived: false, archivedFolder: null });
     arranged();
-    if (on) showToast("Archived " + f.name, function () { setFolderArchived(f, false); });
+    if (on) showToast("Archived " + f.name, function () { setFolderArchived(f, false); }, "ghost-box");
   }).catch(function (e) { closeMove(); showToast(friendly(e, on ? "Couldn't archive it." : "Couldn't unarchive it."), null); });
 }
 // a half-second hold (or a right-click) on el calls onHold; held() then says whether the click that ends it
@@ -598,7 +708,7 @@ function attachHold(elm, onHold) {
   elm.addEventListener("touchstart", function (e) {
     fired = false;
     var t = e.touches[0]; sx = t.clientX; sy = t.clientY;
-    timer = setTimeout(function () { fired = true; try { if (navigator.vibrate) navigator.vibrate(15); } catch (err) {} onHold(); }, 500);
+    timer = setTimeout(function () { fired = true; buzz(); onHold(); }, 500);
   }, { passive: true });
   elm.addEventListener("touchmove", function (e) {
     var t = e.touches[0];
@@ -773,6 +883,9 @@ function doMove(c, folderId, folderName) {
 
 function showToast(msg, undoFn, kind) {
   el("toast").className = "toast" + (kind ? " " + kind : "");   // "laptop": a rose laptop icon before the words
+  var pose = kind && kind.indexOf("ghost-") === 0 && hasGhost() ? kind.slice(6) : "";   // "ghost-thumbs": the ghost, doing that
+  el("toast-art").hidden = !pose;
+  el("toast-art").innerHTML = pose ? KPGhost.svg(pose) : "";
   el("toast-msg").textContent = msg;
   var u = el("toast-undo");
   u.hidden = !undoFn;
@@ -1202,10 +1315,10 @@ function renderHome(data) {
   el("list").appendChild(frag);
 }
 
-function renderFlat(sel, emptyMsg) {
+function renderFlat(sel, emptyMsg, pose) {
   var list = el("list");
   list.innerHTML = "";
-  if (!sel.length) list.appendChild(text("div", "empty", emptyMsg));
+  if (!sel.length) list.appendChild(emptyState(emptyMsg, pose || "tea"));
   else sel.forEach(function (c) { list.appendChild(makeCard(c)); });
 }
 
@@ -1213,7 +1326,7 @@ function renderNeeds(chats) {
   var n = needsItems(chats);
   var list = el("list");
   list.innerHTML = "";
-  if (!n.cmds.length && !n.others.length) { list.appendChild(text("div", "empty", "Nothing needs you right now.")); return; }
+  if (!n.cmds.length && !n.others.length) { list.appendChild(emptyState("Nothing needs you right now.", "tea")); return; }
   n.cmds.forEach(function (p) { list.appendChild(waitCard(p)); });
   n.others.forEach(function (c) { list.appendChild(makeCard(c)); });
 }
@@ -1221,11 +1334,12 @@ function renderNeeds(chats) {
 function renderList(data) {
   var chats = data.chats || [];
   countdowns = [];
+  renderNewChatButton();
   renderChips(chats);
   renderHero(chats);
   if (!chats.length) {
     el("list").innerHTML = "";
-    el("list").appendChild(text("div", "empty", "No chats for this project yet."));
+    el("list").appendChild(emptyState("No chats for this project yet.", "wave"));
     return;
   }
   // waiting is rank 0, so a plain "|| 9" would send it to the end
@@ -1233,11 +1347,11 @@ function renderList(data) {
   var rankOf = function (c) { return c.state in rank ? rank[c.state] : 9; };
   if (filter === "active") {
     renderFlat(chats.filter(isActive)
-      .sort(function (a, b) { return rankOf(a) - rankOf(b); }), "Nothing is working or waiting right now.");
+      .sort(function (a, b) { return rankOf(a) - rankOf(b); }), "Nothing is working or waiting right now.", "read");
   } else if (filter === "needs") renderNeeds(chats);
   else if (filter === "drafts") {
     renderFlat(chats.filter(function (c) { return !!draftOf(c); })
-      .sort(function (a, b) { return Math.max(b.draftAt || 0, picsAt[b.id] || 0) - Math.max(a.draftAt || 0, picsAt[a.id] || 0); }), "No drafts right now.");
+      .sort(function (a, b) { return Math.max(b.draftAt || 0, picsAt[b.id] || 0) - Math.max(a.draftAt || 0, picsAt[a.id] || 0); }), "No drafts right now.", "draft");
   } else renderHome(data);
 }
 
@@ -1247,7 +1361,45 @@ function pollList() {
     lastData = d;
     if (d.state) applyState(d.state, true);
     if (openId === null) renderList(d);
-  }).catch(function () { setConn(false); });
+  }).catch(function (e) { setConn(false, e); });
+}
+
+// ---- a new chat from the phone (FEATURES #6): the round button at the bottom right of the home list opens an
+// empty chat in this workspace; the first Send starts it in that workspace's Kiro window on the Mac, 3 a day ----
+var NEW_CHAT = "new";   // openId while you write a new chat's first message
+var justMade = null;    // the chat just started from here: the Mac may take a moment to show it
+function newChatState() { return (lastData && lastData.newChat) || { show: false }; }
+function renderNewChatButton() {
+  var b = el("newchat"), s = newChatState(), show = !!s.show && openId === null;
+  b.hidden = !show;
+  b.className = "newchat" + (s.can ? "" : " off");
+  b.setAttribute("aria-label", s.can ? "New chat" : "New chat: " + (s.note || "not now"));
+  if (el("list").classList) el("list").classList.toggle("has-new", show);
+}
+function openNewChat() {
+  var s = newChatState();
+  if (!s.show) return;
+  if (!s.can) { showToast(s.note || "Can't start a chat here now."); return; }
+  openDetail(NEW_CHAT);
+}
+function renderNewChat() {
+  var s = newChatState();
+  el("heading").textContent = "New chat";
+  el("sub").className = "sub";
+  el("sub").textContent = (projectName || "") + (s.show && s.daily ? " \u00B7 " + s.left + " of " + s.daily + " left today" : "");
+  lastControl = { canStop: false, canRestore: false };
+  if (renderDetail.curId !== NEW_CHAT) { el("timeline").innerHTML = ""; renderDetail.curId = NEW_CHAT; renderDetail.sig = ""; }
+  if (sending) return;
+  renderComposer(s.can ? { show: "box", can: true, hint: "" } : { show: "note", note: s.note || "Prompting is off here.", sub: "" });
+}
+function pollNewChat() {
+  renderNewChat();
+  api("/api/chats?project=" + encodeURIComponent(currentKey() || "")).then(function (d) {
+    setConn(true);
+    lastData = d;
+    if (d.state) applyState(d.state, true);
+    if (openId === NEW_CHAT) renderNewChat();
+  }).catch(function (e) { setConn(false, e); });
 }
 
 // ---- detail ----
@@ -1295,6 +1447,11 @@ function renderComposer(s) {
   el("attach-chips").hidden = note || !attachments.length;
   if (note) {
     talkEnd(); closeAttachSheet();
+    // all of today's prompts used: the server's own words for it, and the ghost out of breath beside them
+    var tired = hasGhost() && typeof s.daily === "number" && s.note === s.daily + " of " + s.daily + " used today.";
+    el("compose-note").className = "compose-note" + (tired ? " with-art" : "");
+    el("compose-note-art").hidden = !tired;
+    el("compose-note-art").innerHTML = tired ? KPGhost.svg("tired") : "";
     el("compose-note-main").textContent = s.note || "";
     el("compose-note-sub").textContent = s.sub || "";
     el("compose-note-cmd").hidden = !s.cmd;
@@ -1305,6 +1462,14 @@ function renderComposer(s) {
   growBox();
 }
 
+// The Mac took the message: a blue arrow lifts off the send button (half a second). It's its own
+// element over the button, so the button itself stays exactly as it would.
+function liftOff() {
+  var a = text("span", "lift");
+  a.setAttribute("aria-hidden", "true");
+  el("compose-box").appendChild(a);
+  setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 600);
+}
 function updateSendButton() {
   var b = el("compose-send");
   var t = el("compose-text");
@@ -1473,7 +1638,8 @@ function uploadAll(id) {
       // the connection dropping mid-upload gets one more try, a moment later
       var up = function (tries) {
         return Promise.resolve(a.reading).then(function () {
-          return fetch("/api/upload?chat=" + encodeURIComponent(id), {
+          // a new chat's first message has no chat yet: its files go to the workspace
+          return fetch(id === NEW_CHAT ? "/api/upload?project=" + encodeURIComponent(currentKey() || "") : "/api/upload?chat=" + encodeURIComponent(id), {
             method: "POST", credentials: "same-origin", body: a.copy || a.file,
             // a document goes as plain bytes: text/plain is a type the Mac turns away (any page could send it)
             headers: { "Content-Type": (a.kind === "doc" ? "" : a.file.type) || "application/octet-stream", "X-File-Name": encodeURIComponent(a.name) },
@@ -1501,6 +1667,7 @@ var UPLOAD_RETRY_MS = 1500;
 // Drafts: saved on the Mac a second after typing stops, and when you leave the chat.
 function saveDraftNow(id, val) {
   drafts[id] = val;
+  if (id === NEW_CHAT) return;   // a new chat's words stay on the phone until it starts
   (lastData.chats || []).forEach(function (c) { if (c.id === id) { c.draft = val.trim() ? oneLine(val, 80) : null; c.draftAt = Date.now() / 1000; } });
   if (!draftsOnMac) return;
   post("/api/draft", { chatId: id, text: val }).catch(function (e) {
@@ -1522,10 +1689,10 @@ function sendMessage() {
   sending = true;
   updateSendButton();
   uploadAll(id).then(function (paths) {
-    var body = { chatId: id, text: msg };
+    var body = id === NEW_CHAT ? { project: currentKey() || "", text: msg } : { chatId: id, text: msg };
     if (paths.length) body.files = paths;
-    return post("/api/prompt", body);
-  }).then(function () {
+    return post(id === NEW_CHAT ? "/api/newchat" : "/api/prompt", body);
+  }).then(function (r) {
     sending = false;
     if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
     drafts[id] = "";
@@ -1534,6 +1701,12 @@ function sendMessage() {
     clearAttachments();
     delete attachmentsBy[id];
     if (openId === id) { el("compose-text").value = ""; heardIn = null; el("skill-pop").hidden = true; growBox(); }
+    liftOff();
+    if (id === NEW_CHAT) {   // it started on the Mac: open it, as the laptop does
+      if (r && r.chatId) { justMade = r.chatId; if (openId === NEW_CHAT) openDetail(r.chatId); }
+      pollState();
+      return;
+    }
     if (openId === id) { lastSend = Object.assign({}, lastSend, { can: false }); renderComposer(lastSend); }
     pollDetail(); pollState();
   }).catch(function (e) {
@@ -1681,6 +1854,8 @@ function onPop() {
   var top = overlays.pop();
   if (top === "viewer") closeViewer(true);
   else if (top === "list") closeRendersList(true);
+  else if (top === "outfit") closeOutfits(true);
+  else if (top === "settings") closeSettings(true);
 }
 function closeOverlays() { closeViewer(); closeRendersList(); closeAttachSheet(); talkEnd(); }
 
@@ -1984,15 +2159,27 @@ function interruptedNote(d) {
 }
 function pollDetail() {
   if (openId === null) return;
-  api("/api/chat?id=" + encodeURIComponent(openId)).then(function (d) { setConn(true); renderDetail(d); }).catch(function () { setConn(false); });
+  // A page in the background (another tab in front, the browser behind another app, the screen off)
+  // doesn't ask for its chat (22 Dec): the Mac counts every ask as the phone looking at it, so its reply
+  // is no longer a New reply. A tab left on a chat (an alert's tap opens a new one) used to take the
+  // chat's New reply away before you saw it. It asks again the moment it's in front (visibilitychange).
+  if (document.hidden) return;
+  if (openId === NEW_CHAT) { pollNewChat(); return; }
+  var id = openId;
+  api("/api/chat?id=" + encodeURIComponent(id)).then(function (d) { setConn(true); renderDetail(d); }).catch(function (e) {
+    if (id === justMade && e && e.message === "404") return;   // just started: the Mac shows it in a moment
+    setConn(false, e);
+  });
 }
 
 function openDetail(id) {
+  if (settingsOpen) closeSettings();
   if (openId !== null) { flushDraft(); drafts[openId] = el("compose-text").value || ""; stashAttachments(openId); }
   closeOverlays();
   exitSelect();
   el("rbtn").hidden = true;
   openId = id;
+  el("newchat").hidden = true;
   expandedIds = new Set();
   openSteps = new Set();
   renderDetail.curId = null;
@@ -2000,7 +2187,7 @@ function openDetail(id) {
   draftWasSaved = false; heardIn = null;
   restoreAttachments(id);
   // drafts kept on the Mac fill the box when the chat arrives; an older server: this phone's copy
-  el("compose-text").value = draftsOnMac ? "" : (drafts[id] || "");
+  el("compose-text").value = (draftsOnMac && id !== NEW_CHAT) ? "" : (drafts[id] || "");
   growBox();
   el("composer").hidden = true; setComposing(false);
   el("top").className = "";
@@ -2039,6 +2226,196 @@ function closeDetail() {
   restart(pollList, LIST_POLL);
 }
 
+// ---- the Settings screen (24 Dec) ----
+var settingsOpen = false;
+function openSettings() {
+  if (settingsOpen) return;
+  closeDrawer(); closeOverlays(); exitSelect();
+  settingsOpen = true;
+  ["hero", "chips", "list", "detail"].forEach(function (id) { el(id).hidden = true; });
+  el("settings").hidden = false;
+  el("top").className = "";
+  el("menu").hidden = true; el("back").hidden = false; el("hbtn").hidden = true;
+  el("heading").textContent = "Settings";
+  el("sub").textContent = "On this phone"; el("sub").className = "sub";
+  renderSettings();
+  window.scrollTo(0, 0);
+  pushOverlay("settings");
+}
+function closeSettings(byGesture) {
+  if (!settingsOpen) return;
+  closeOutfits(byGesture);
+  settingsOpen = false;
+  el("settings").hidden = true;
+  el("list").hidden = false; el("chips").hidden = false; el("hero").hidden = false;
+  el("top").className = "home";
+  el("back").hidden = true; el("menu").hidden = false; el("hbtn").hidden = false;
+  setHeading();
+  if (lastData) renderList(lastData);
+  updateScrolled();
+  window.scrollTo(0, 0);
+  if (!byGesture) dropOverlay("settings");
+}
+function setSetting(k, v) {
+  settings[k] = v;
+  saveSettings();
+  applySettings();
+  renderSettings();
+  if (lastData && !settingsOpen) renderList(lastData);
+}
+function stSection(title, rows, note) {
+  var sec = text("section", "set-sec");
+  var head = text("h2", "set-head", title);
+  if (note) head.appendChild(text("span", "set-head-note", note));
+  sec.appendChild(head);
+  var card = text("div", "set-card");
+  rows.forEach(function (r) { if (r) card.appendChild(r); });
+  sec.appendChild(card);
+  return sec;
+}
+function stRow(label, desc, control, stack) {
+  var row = text("div", "set-row" + (stack ? " stack" : ""));
+  var t = text("div", "set-text");
+  var l = text("div", "set-label", label);
+  t.appendChild(l);
+  if (desc) t.appendChild(text("div", "set-desc", desc));
+  row.appendChild(t);
+  if (control) row.appendChild(control);
+  return { row: row, label: l };
+}
+// one of a few choices, as a pill of buttons (a radio group to a screen reader)
+function stChoice(label, desc, key, options) {
+  var r = stRow(label, desc, null, true);
+  var id = "set-" + key;
+  r.label.id = id;
+  var seg = text("div", "set-seg");
+  seg.setAttribute("role", "radiogroup");
+  seg.setAttribute("aria-labelledby", id);
+  options.forEach(function (o) {
+    var on = settings[key] === o[0];
+    var b = text("button", on ? "on" : "", o[1]);
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", on ? "true" : "false");
+    b.onclick = function () { if (settings[key] !== o[0]) setSetting(key, o[0]); };
+    seg.appendChild(b);
+  });
+  r.row.appendChild(seg);
+  return r.row;
+}
+function stSwitch(label, desc, key, disabled) {
+  var b = text("button", "switch" + (settings[key] ? " on" : ""));
+  b.setAttribute("role", "switch");
+  b.setAttribute("aria-checked", settings[key] ? "true" : "false");
+  b.appendChild(text("span", "knob"));
+  b.disabled = !!disabled;
+  var r = stRow(label, desc, b);
+  var id = "set-" + key;
+  r.label.id = id;
+  b.setAttribute("aria-labelledby", id);
+  b.onclick = function () { setSetting(key, !settings[key]); };
+  if (disabled) r.row.className += " off";
+  return r.row;
+}
+var OUTFIT_NAMES = { classic: "Classic", seasonal: "Seasonal", party: "Party hat", shades: "Shades", witch: "Witch hat", crown: "Crown" };
+function outfitDesc() {
+  if (settings.outfit !== "seasonal" || typeof KPGhost === "undefined") return "";
+  var now = KPGhost.wearing("seasonal");
+  return now === "santa" ? "A Santa hat until 26 Dec." : now === "party" ? "A party hat for the new year." :
+    now === "witch" ? "A witch hat until Halloween." : "Classic for now; hats for Halloween, Christmas and New Year.";
+}
+function renderSettings() {
+  var v = el("settings");
+  v.innerHTML = "";
+  v.appendChild(stSection("Look", [
+    stChoice("Text size", null, "text", [["default", "Default"], ["large", "Large"], ["largest", "Largest"]]),
+  ]));
+  var ghostOn = typeof KPGhost !== "undefined" && settings.ghost;
+  var outfit = null;
+  if (typeof KPGhost !== "undefined") {
+    var pick = text("button", "set-value set-outfit");
+    pick.setAttribute("aria-label", "His outfit: " + OUTFIT_NAMES[settings.outfit]);
+    var art = text("span", "gart set-mini");
+    art.setAttribute("aria-hidden", "true");
+    art.innerHTML = KPGhost.svgIn("found", settings.outfit);
+    pick.appendChild(art);
+    pick.appendChild(text("span", "", OUTFIT_NAMES[settings.outfit]));
+    pick.appendChild(text("span", "set-chev"));
+    pick.disabled = !ghostOn;
+    pick.onclick = openOutfits;
+    var or = stRow("His outfit", outfitDesc(), pick);
+    if (!ghostOn) or.row.className += " off";
+    outfit = or.row;
+  }
+  v.appendChild(stSection("Motion", [
+    stChoice("Animations", "Off holds everything still, the ghost too.", "motion", [["phone", "Match phone"], ["on", "On"], ["off", "Off"]]),
+    typeof KPGhost !== "undefined" ? stSwitch("Kiro\u2019s ghost", "On empty screens and in a few notes.", "ghost") : null,
+    outfit,
+  ]));
+  v.appendChild(stSection("Feel", [
+    stSwitch("Buzz when you hold", "A chat, a message or the mic.", "buzz"),
+    stSwitch("Ask before Approve all", "A second tap to confirm.", "confirmAll"),
+  ]));
+  // what's set on the Mac, to read here
+  var ws = stRow("Enable a workspace", "Run this on the Mac:");
+  ws.row.firstChild.appendChild(text("div", "set-cmd mono", "approvals enable <name>"));
+  var rows = [ws.row];
+  var host = (window.location && window.location.host) || "";
+  if (host) {
+    var cp = text("button", "set-copy");
+    cp.setAttribute("aria-label", "Copy this address");
+    cp.onclick = function () { copyPlain("https://" + host.replace(/^https?:\/\//, ""), "Address copied"); };
+    rows.push(stRow("This address", host, window.location.protocol === "https:" ? cp : null).row);
+  }
+  if (lastKiro && lastKiro.version) rows.push(stRow("Kiro on the Mac", lastKiro.version + (lastKiro.differs ? " (Kiro Phone was tested with " + lastKiro.tested + ")" : "")).row);
+  v.appendChild(stSection("On the Mac", rows));
+  v.appendChild(text("p", "set-foot", "Look, Motion and Feel are kept in this browser. Chrome and Samsung Internet each keep their own."));
+}
+function copyPlain(s, done) {
+  var ok = function () { showToast(done); };
+  var no = function () { showToast("Couldn't copy it."); };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) { navigator.clipboard.writeText(s).then(ok, no); return; }
+  } catch (e) {}
+  no();
+}
+// his outfits: a sheet from the bottom, one tap to choose
+var outfitSheet = null, outfitScrim = null;
+function openOutfits() {
+  if (typeof KPGhost === "undefined" || outfitSheet) return;
+  var scrim = text("div", "set-scrim");
+  scrim.id = "outfit-scrim";
+  scrim.onclick = function () { closeOutfits(); };
+  var sheet = text("section", "set-sheet");
+  sheet.id = "outfit-sheet";
+  sheet.setAttribute("role", "dialog");
+  sheet.setAttribute("aria-label", "His outfit");
+  sheet.appendChild(text("div", "set-grab"));
+  sheet.appendChild(text("div", "set-sheet-title", "His outfit"));
+  sheet.appendChild(text("div", "set-sheet-sub", "Seasonal changes with the date: a witch hat in late October, a Santa hat until 26 Dec, a party hat for the new year."));
+  var grid = text("div", "set-grid");
+  KPGhost.outfits.forEach(function (o) {
+    var b = text("button", "set-pick" + (settings.outfit === o ? " on" : ""));
+    b.setAttribute("aria-pressed", settings.outfit === o ? "true" : "false");
+    var art = text("span", "gart set-pick-g");
+    art.setAttribute("aria-hidden", "true");
+    art.innerHTML = KPGhost.svgIn(o === "classic" ? "wave" : "found", o);
+    b.appendChild(art);
+    b.appendChild(text("span", "", OUTFIT_NAMES[o]));
+    b.onclick = function () { closeOutfits(); setSetting("outfit", o); };
+    grid.appendChild(b);
+  });
+  sheet.appendChild(grid);
+  document.body.appendChild(scrim);
+  document.body.appendChild(sheet);
+  outfitSheet = sheet; outfitScrim = scrim;
+  pushOverlay("outfit");
+}
+function closeOutfits(byGesture) {
+  if (!outfitSheet) return;
+  [outfitSheet, outfitScrim].forEach(function (e) { if (e && e.parentNode) e.parentNode.removeChild(e); });
+  outfitSheet = outfitScrim = null;
+  if (!byGesture) dropOverlay("outfit");
+}
 function restart(fn, every) { if (timer) clearInterval(timer); fn(); timer = setInterval(fn, every); }
 
 // ---- projects drawer (switcher) ----
@@ -2069,7 +2446,9 @@ function pollProjects() {
 
 // A side-menu note, only when this Mac's Kiro isn't the version Kiro Phone was tested
 // with: Kiro Phone reads Kiro's own files, which a Kiro update can change.
+var lastKiro = null;   // the Mac's Kiro version, as the side menu last heard it (Settings shows it)
 function renderKiroNote(k) {
+  lastKiro = k || null;
   var n = el("kiro-note");
   if (!k || !k.differs || !k.version) { n.hidden = true; return; }
   n.textContent = "Kiro Phone was tested with Kiro " + k.tested + ". This Mac has " + k.version +
@@ -2416,7 +2795,7 @@ function applyState(st, fromList) {
   }
 }
 
-function pollState() { api("/api/state").then(function (st) { setConn(true); applyState(st, false); }).catch(function () { setConn(false); }); }
+function pollState() { api("/api/state").then(function (st) { setConn(true); applyState(st, false); }).catch(function (e) { setConn(false, e); }); }
 
 function decidePending(decision) {
   if (!shownId) return;
@@ -2433,8 +2812,9 @@ function decidePending(decision) {
 
 // ---- wiring ----
 
-el("back").onclick = closeDetail;
+el("back").onclick = function () { if (settingsOpen) closeSettings(); else closeDetail(); };
 el("menu").onclick = openDrawer;
+el("open-settings").onclick = openSettings;
 el("drawer-scrim").onclick = closeDrawer;
 el("appr-switch").onclick = function () {
   if (!currentApprovable()) return;  // view-only project: the switch does nothing
@@ -2497,7 +2877,7 @@ function skillPop(val) {
 function loadSkills(id) {
   var old = skillsBy[id];
   skillsBy[id] = { at: old ? old.at : 0, names: old ? old.names : [], asking: true };
-  api("/api/skills?chat=" + encodeURIComponent(id)).then(function (r) {
+  api(id === NEW_CHAT ? "/api/skills?project=" + encodeURIComponent(currentKey() || "") : "/api/skills?chat=" + encodeURIComponent(id)).then(function (r) {
     return r && Array.isArray(r.skills) ? r.skills : [];
   }, function () { return old ? old.names : []; }).then(function (names) {
     skillsBy[id] = { at: Date.now(), names: names };
@@ -2596,7 +2976,7 @@ function talkStart() {
     try { rec.start(); } catch (e) { talkFinish(); }
   };
   try { rec.start(); } catch (e) { talk = null; return; }
-  try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {}
+  buzz();
   closeAttachSheet();
   var t = el("compose-text"); if (t.blur) t.blur();
   talkLook();
@@ -2630,7 +3010,7 @@ function talkEnd() {   // nothing listens any more; the box as it was
   talkLook();
   updateSendButton();
 }
-function talkCancel() { if (!talk) return; talkEnd(); try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {} }
+function talkCancel() { if (!talk) return; talkEnd(); buzz(); }
 // The round button. A tap sends, or stops the chat while it works. With nothing to send it's the mic: hold it and
 // talk, let go and the words wait in the box; slide left to cancel, or up to lock it (then tap it when you're
 // done). A quick tap only says to hold it. A hold never sends.
@@ -2656,7 +3036,7 @@ function talkCancel() { if (!talk) return; talkEnd(); try { if (navigator.vibrat
     if (dx < -TALK_CANCEL_PX) { held = true; talkCancel(); return; }
     if (dy < -TALK_LOCK_PX) {
       held = true; talk.locked = true; talkLook();
-      try { if (navigator.vibrate) navigator.vibrate(15); } catch (err) {}
+      buzz();
       return;
     }
     el("rec-hint").style.transform = dx < 0 ? "translateX(" + Math.round(dx / 2) + "px)" : "";
@@ -2687,6 +3067,7 @@ el("rec-hint").onclick = function () { if (talk && talk.locked) talkCancel(); };
   });
 });
 el("hbtn").onclick = openControls;
+el("newchat").onclick = openNewChat;
 if (window.addEventListener) window.addEventListener("scroll", onScroll, { passive: true });
 el("ctl-scrim").onclick = closeControls;
 el("disconnect").onclick = function () {
@@ -2708,6 +3089,10 @@ el("rl-scrim").onclick = function () { closeRendersList(); };
 el("vw-close").onclick = function () { closeViewer(); };
 el("vw-save").onclick = saveViewerItem;
 if (window.addEventListener) window.addEventListener("popstate", onPop);
+try {
+  var calmQuery = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)");
+  if (calmQuery && calmQuery.addEventListener) calmQuery.addEventListener("change", applySettings);
+} catch (e) {}
 document.addEventListener("keydown", function (e) {
   if (!vw) { if (e && e.key === "Escape" && isListOpen()) closeRendersList(); return; }
   if (e.key === "Escape") closeViewer();
@@ -2824,6 +3209,22 @@ document.addEventListener("keydown", function (e) {
   dr.addEventListener("touchend", function () { dx = null; }, { passive: true });
 })();
 
+// A hidden one: tap the workspace's big name five times in two seconds, and the ghost flies by.
+(function () {
+  var taps = [];
+  el("hero-name").addEventListener("click", function () {
+    var now = Date.now();
+    taps = taps.filter(function (t) { return now - t < 2000; }).concat([now]);
+    if (taps.length < 5 || !hasGhost()) return;
+    taps = [];
+    var calm = isCalm();
+    var f = text("div", "fly-by" + (calm ? " calm" : ""));
+    f.setAttribute("aria-hidden", "true");
+    f.innerHTML = KPGhost.svg("fly");
+    document.body.appendChild(f);
+    setTimeout(function () { if (f.parentNode) f.parentNode.removeChild(f); }, calm ? 1200 : 1700);
+  });
+})();
 document.addEventListener("visibilitychange", function () { if (!document.hidden) { (openId === null ? pollList : pollDetail)(); pollState(); pollProjects(); } });
 
 pollProjects();

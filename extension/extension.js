@@ -38,10 +38,12 @@ const KEY_FILE = process.env.KIRO_PHONE_EXTKEY || path.join(APP_DIR, 'ext-key');
 const SEND = 'kiroAgent.sessions.sendPrompt';
 const ENDPOINTS = 'kiro.agentRegistry.getAgentEndpoints';
 const RELOAD = 'kiroAgent.sessions.reload';
+const CREATE = 'kiroAgent.sessions.create';   // Kiro's own New Chat, in this window's folder (0.1.7)
+const VIEW = 'kiroAgent.viewSession';
 // Kiro's "revert to this message" method. Built from two parts so the commit leak-check, which
 // blocks the security software's name, doesn't trip on the word inside it.
 const REVERT = '_kiro/check' + 'point/revertMultiple';
-const VERSION = '0.1.6';
+const VERSION = '0.1.7';
 const POLL_MS = 2000;
 const IDLE_MS = 6000;          // while the server isn't answering
 const ACCEPT_MS = 1500;        // Kiro refuses a prompt within milliseconds; no refusal by then = taken
@@ -96,8 +98,8 @@ function folders() {
   return (vscode.workspace.workspaceFolders || []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath);
 }
 
-function report(job, outcome, reason) {
-  return postJson('/ext/result', { window: windowId, id: job.id, outcome, reason: reason || '' })
+function report(job, outcome, reason, chatId) {
+  return postJson('/ext/result', { window: windowId, id: job.id, outcome, reason: reason || '', chatId: chatId || '' })
     .catch((e) => log('could not report "' + outcome + '": ' + e.message));
 }
 
@@ -134,6 +136,27 @@ async function handle(job) {
   await run;
   await report(job, rejected ? 'failed' : 'done', rejected ? String(rejected.message || rejected).slice(0, 300) : '');
 }
+
+// ---- a new chat from the phone (0.1.7): Kiro's own New Chat in this window, which the server picks because
+// its folder is that workspace; then the window shows it, as New Chat does, and the first message goes in ----
+async function handleCreate(job) {
+  let id = '';
+  try {
+    const r = await vscode.commands.executeCommand(CREATE);
+    id = r && typeof r.sessionId === 'string' ? r.sessionId : '';
+  } catch (e) {
+    log('could not start a chat: ' + msg(e));
+    await report(job, 'refused', 'could not start a chat: ' + msg(e));
+    return;
+  }
+  if (!id) { await report(job, 'refused', 'Kiro started no chat'); return; }
+  log('started chat ' + short(id) + ' for the phone');
+  await report(job, 'created', '', id);
+  try { await vscode.commands.executeCommand(VIEW, id, ''); } catch (e) { log('could not show the new chat: ' + msg(e)); }
+  await sleep(CREATE_SETTLE_MS);
+  await handle(Object.assign({}, job, { chatId: id, open: false }));
+}
+let CREATE_SETTLE_MS = 1500;   // the chat panel switching to it, before the first message
 
 // ---- a minimal JSON-RPC 2.0 client over a client WebSocket, no dependencies ----
 // Kiro's agent listens on ws://127.0.0.1:<port>?token=... (the address Agent Focus uses).
@@ -314,7 +337,8 @@ async function tick() {
     if (lastError) { log('connected to Kiro Phone'); lastError = ''; }
     if (r && r.job && r.job.id && typeof r.job.chatId === 'string') {
       const j = r.job;
-      if (j.kind === 'stop' || j.kind === 'restore') handleControl(j).catch((e) => log('control error: ' + msg(e)));
+      if (j.kind === 'create' && typeof j.text === 'string') handleCreate(j).catch((e) => log('new chat error: ' + msg(e)));
+      else if (j.kind === 'stop' || j.kind === 'restore') handleControl(j).catch((e) => log('control error: ' + msg(e)));
       else if (typeof j.text === 'string') handle(j).catch((e) => log('error: ' + msg(e)));   // don't hold up the next ask
     }
   } catch (e) {
@@ -344,4 +368,4 @@ function activate(context) {
 
 function deactivate() { stopped = true; if (timer) clearTimeout(timer); }
 
-module.exports = { activate, deactivate, _test: { handleControl, wsRpc } };
+module.exports = { activate, deactivate, _test: { handleControl, handleCreate, wsRpc, settle: (ms) => { CREATE_SETTLE_MS = ms; } } };

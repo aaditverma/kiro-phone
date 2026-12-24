@@ -470,7 +470,11 @@ try:
     with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/" % PORT,
                                 headers={"Authorization": "Bearer " + TOKEN}), timeout=5) as r:
         page = r.read().decode()
-    check("side menu explains how to enable", "approvals enable &lt;name&gt;" in page)
+    # how to enable a workspace: in the side menu until 24 Dec, on the Settings screen since
+    with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/app.js" % PORT,
+                                headers={"Authorization": "Bearer " + TOKEN}), timeout=5) as r:
+        js = r.read().decode()
+    check("Settings explains how to enable (moved from the side menu)", "approvals enable <name>" in js and "Enable a workspace" not in page)
 
     # enabled.json or prompting.json holding valid JSON in another shape: the server still starts,
     # with nothing enabled (it used to stop at start-up, leaving the phone with no server at all)

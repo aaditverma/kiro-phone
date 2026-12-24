@@ -51,9 +51,12 @@
 <nav id="chips" class="chips" aria-label="Show"></nav>
 
 <main id="list" class="view"></main>
+<button id="newchat" class="newchat" type="button" aria-label="New chat" hidden></button>
 <main id="detail" class="view" hidden>
   <div id="timeline" class="timeline"></div>
 </main>
+<!-- Settings (24 Dec): kept in this browser -->
+<main id="settings" class="view set-view" aria-label="Settings" hidden></main>
 
 <!-- projects drawer (the switcher) -->
 <div id="drawer-scrim" class="drawer-scrim"></div>
@@ -61,8 +64,11 @@
   <div id="drawer-head" class="drawer-head">Projects</div>
   <div id="projects" class="projects"></div>
   <div id="kiro-note" class="drawer-note kiro-note" hidden></div>
-  <div class="drawer-note">Enable a workspace on the Mac:<span class="mono">approvals enable &lt;name&gt;</span></div>
-  <button id="disconnect" class="logout"><span class="logout-icon"></span><span>Log out</span></button>
+  <!-- Log out and Settings side by side (24 Dec); how to enable a workspace moved into Settings -->
+  <div class="dr-foot">
+    <button id="disconnect" class="logout"><span class="logout-icon"></span><span>Log out</span></button>
+    <button id="open-settings" class="logout"><span class="gear-icon"></span><span>Settings</span></button>
+  </div>
 </nav>
 
 <!-- the header button's sheet: this workspace's switches -->
@@ -152,6 +158,7 @@
 </section>
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+  <span id="toast-art" class="gart toast-art" aria-hidden="true" hidden></span>
   <span id="toast-msg" class="toast-msg"></span>
   <button id="toast-undo" class="toast-undo">Undo</button>
 </div>
@@ -180,12 +187,19 @@
     <button id="compose-send" class="compose-send idle" aria-label="Send" disabled></button>
   </div>
   <div id="compose-note" class="compose-note" hidden>
+    <span id="compose-note-art" class="gart cn-art" aria-hidden="true" hidden></span>
     <div id="compose-note-main" class="cn-main"></div>
     <div id="compose-note-sub" class="cn-sub"></div>
     <div id="compose-note-cmd" class="cn-cmd mono" hidden></div>
   </div>
 </section>
 
+<!-- the Mac out of reach: Kiro's ghost looks for it with a torch, then "Found it." -->
+<div id="lost" class="lost" role="status" aria-live="polite" hidden>
+  <span id="lost-art" class="gart lost-art" aria-hidden="true"></span>
+  <span id="lost-msg" class="lost-msg"></span>
+</div>
+<script src="/ghost.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

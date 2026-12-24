@@ -162,16 +162,29 @@ Mac never sleeps, so it gets warm and uses its battery faster; switch it on only
 Kiro Phone then also starts a new tunnel with the lid closed. `pmset -g | grep -i sleepdisabled`
 shows `SleepDisabled 1` while it's off.
 
-**3. (you) Make an access key before you leave.** It lasts 48 hours, and only the Mac can make a
-new one. Run it yourself: it prints the key.
+**3. (you) Make an access key before you leave.** It lasts a week, and only the Mac can make a
+new one. Run it yourself: it prints the key. Keep it in your password manager.
 
 ```bash
 ~/kiro-phone/approvals key
 ```
 
+**Optional: (you) an authenticator app, for when you have no key.** Set it up once, at the Mac, in
+Terminal yourself (it shows a setup key). In any authenticator app (Google Authenticator,
+Microsoft Authenticator and the like), add an account with "Enter a setup key", then type the
+code the app shows.
+
+```bash
+~/kiro-phone/approvals authenticator        # approvals authenticator off removes it
+```
+
+Away from home with no key, type the app's 6-digit code where the key screen asks for the key. It
+signs you in and shows a new key once. Each code works once, 5 wrong codes in a row pause codes for
+15 minutes, and each code sign-in sends a phone alert.
+
 **4. (you) Sign in at the tunnel address,** once per address: tap the new-address alert, or open
-the away address in Chrome. Paste your sign-in link from step 4 of Set up, then type the key. The
-key screen adds the hyphens as you type.
+the away address in Chrome. Paste your sign-in link from step 4 of Set up, then type the key (or an
+authenticator code). The key screen adds the hyphens as you type.
 
 **Other routes**, if the quick tunnel doesn't suit you:
 - **Named tunnel:** a fixed address on your own domain. In the Cloudflare dashboard, go to

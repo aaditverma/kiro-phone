@@ -59,12 +59,14 @@ const calls = [];
 let PORT = 0;
 // Kiro's reload answers noClient when the window doesn't match one it knows (13 Dec, live): only "w1" does
 let reloadReply = (args) => (args.length === 1 || args[1] === "w1" ? { accepted: true } : { accepted: false, reason: "noClient" });
+let createReply = () => ({ sessionId: "sess_new1" });   // Kiro's New Chat (0.1.7)
 const fakeVscode = {
   commands: {
     executeCommand: async (id, ...args) => {
       calls.push({ id, args });
       if (id === "kiro.agentRegistry.getAgentEndpoints") return [{ port: PORT, token: "test-token", folders: [{ path: "/w/demo" }], windowId: "w1" }];
       if (id === "kiroAgent.sessions.reload") return reloadReply(args);
+      if (id === "kiroAgent.sessions.create") return createReply();
       return undefined;
     },
     getCommands: async () => [], registerCommand: () => ({ dispose() {} }),
@@ -114,6 +116,22 @@ const bridge = require(path.join(__dirname, "..", "extension", "extension.js"));
   revertReply = { error: { code: -32000, message: "Session not found" } };
   await T.handleControl({ id: "j3", kind: "restore", chatId: "sess_other", messageId: "u9" });
   check("a refused revert: no redraw", !calls.some((c) => c.id === "kiroAgent.sessions.reload"), calls.map((c) => c.id));
+
+  // a new chat from the phone (0.1.7): Kiro's own New Chat, then the window shows it, then the first message
+  calls.length = 0;
+  T.settle(10);
+  await T.handleCreate({ id: "j4", kind: "create", chatId: "", text: "plan a dark mode" });
+  const ids = calls.map((c) => c.id);
+  check("a new chat: Kiro's own New Chat first", ids[0] === "kiroAgent.sessions.create", ids);
+  check("...then the window shows it", calls.some((c) => c.id === "kiroAgent.viewSession" && c.args[0] === "sess_new1"), calls);
+  const sp = calls.filter((c) => c.id === "kiroAgent.sessions.sendPrompt");
+  check("...then the first message goes into that chat", sp.length === 1 && sp[0].args[0] === "sess_new1"
+        && sp[0].args[1] === "plan a dark mode", sp);
+  check("...in that order", ids.indexOf("kiroAgent.viewSession") < ids.indexOf("kiroAgent.sessions.sendPrompt"), ids);
+  calls.length = 0;
+  createReply = () => { throw new Error("no window"); };
+  await T.handleCreate({ id: "j5", kind: "create", chatId: "", text: "x" });
+  check("Kiro couldn't start one: no message goes anywhere", !calls.some((c) => c.id === "kiroAgent.sessions.sendPrompt"), calls.map((c) => c.id));
 
   agent.close();
   console.log(fails.length ? "\n" + fails.length + " FAILED" : "\nALL PASSED");

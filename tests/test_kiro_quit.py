@@ -56,7 +56,8 @@ def chat(cid):
 def item(cid):
     key = chat(cid)["projKey"]
     return next(i for i in srv.chat_list(key=key) if i["id"] == cid)
-srv._SEEN = {srv.INT_INIT: 1, getattr(srv, "STRAND_INIT", "#stranded-init"): 1}   # past the one-time steps (tested at the end)
+srv._SEEN = {srv.INT_INIT: 1, getattr(srv, "STRAND_INIT", "#stranded-init"): 1,
+             getattr(srv, "RECOVER_INIT", "#recovered-init"): 1}   # past the one-time steps (tested at the end)
 
 now = time.time()
 T = now - 300   # the chat's last write, 5 minutes ago
@@ -133,6 +134,86 @@ check("...an old one counts as seen", seen.get(OLD + srv.INT_KEY) == chat(OLD).g
 check("...a recent one stays red", (C + srv.INT_KEY) not in seen, seen)
 kiro("")
 check("can't tell when Kiro started: it waits to initialise", srv._stranded_init({}) is False)
+
+# 8. Kiro reopens a chat it quit in (22 Dec): it closes the turn itself with stopReason "cancelled" and
+# boundarySource "recovered". Nobody pressed Stop: the chat stays Interrupted until it runs again.
+def recovered_end(t, n=1):
+    return row("e%d" % n, "turn_end", t, stopReason="cancelled", boundarySource="recovered")
+def user_stop(t, n=1):
+    return row("e%d" % n, "turn_end", t, stopReason="cancelled", boundarySource="observed")
+kiro(now - 60)
+R = make("r", "Translation research", mid_turn(now - 200) + [recovered_end(now - 50)], now - 50, status="idle")
+i = item(R)
+check("Kiro closed the turn it quit in (\"recovered\"): Interrupted, not Stopped", i["state"] == "idle" and i["interrupted"] is True
+      and i["stopped"] is False, i)
+d = srv.chat_detail(R)
+check("...the chat itself: Interrupted, with the red note and Resume", d["interrupted"] is True and d["stopped"] is False,
+      {k: d[k] for k in ("state", "interrupted", "stopped")})
+check("...the side menu lists it as interrupted", any(n["id"] == R and n["kind"] == "interrupted" for n in srv.news_list()))
+srv.opened_on_phone(d)
+check("...and opening it on the phone keeps it Interrupted", item(R)["interrupted"] is True, item(R))
+S = make("s", "Stopped on purpose", mid_turn(now - 200) + [user_stop(now - 50)], now - 50, status="idle")
+check("a Stop (\"cancelled\", \"observed\") is still a Stop, not Interrupted", item(S)["interrupted"] is False and item(S)["stopped"] is True, item(S))
+make("r", "Translation research", mid_turn(now - 200) + [recovered_end(now - 50)] + mid_turn(now - 20, 2), now - 20)
+check("resumed: Working, no longer Interrupted", item(R)["state"] == "working" and item(R)["interrupted"] is False, item(R))
+make("r", "Translation research", mid_turn(now - 200) + [recovered_end(now - 50)] + ended(now - 20, 2), now - 20, status="idle")
+check("...and once it finishes, not Interrupted", item(R)["interrupted"] is False and item(R)["state"] == "idle", item(R))
+
+# 9. its alert: the one when Kiro quit is enough; a recovered ending the watcher never saw stranded gets one
+def drain():
+    out = []
+    while not srv.ALERTS.empty():
+        out.append(srv.ALERTS.get_nowait())
+    return out
+drain()
+srv.WATCH.clear()
+Q = make("q", "Figures review", mid_turn(now - 200), now - 200)
+kiro(now - 3600)
+srv.watch_once()                                  # first look: working
+kiro(now - 60)
+srv.watch_once()                                  # Kiro quit and came back: the Interrupted alert
+first = [a for a in drain() if "Figures review" in a.get("title", "")]
+make("q", "Figures review", mid_turn(now - 200) + [recovered_end(now - 40)], now - 40, status="idle")
+srv.watch_once()                                  # Kiro reopened it and closed the turn
+again = [a for a in drain() if "Figures review" in a.get("title", "")]
+check("Kiro quit: one Interrupted alert; reopening it sends no second one", len(first) == 1 and first[0]["message"] == "Interrupted. Tap to open it."
+      and again == [], (first, again))
+srv.WATCH.clear()
+V = make("v", "Invoice page", mid_turn(now - 200), now - 30)
+kiro(now - 3600)
+srv.watch_once()                                  # first look: working (Kiro running)
+make("v", "Invoice page", mid_turn(now - 200) + [recovered_end(now - 10)], now - 10, status="idle")
+srv.watch_once()                                  # Kiro quit and reopened it between two looks
+got = [a for a in drain() if "Invoice page" in a.get("title", "")]
+check("a recovered ending never seen stranded: one Interrupted alert, with a warning tag", len(got) == 1
+      and got[0]["message"] == "Interrupted. Tap to open it." and got[0].get("tags") == ["warning"], got)
+
+# 10. a turn longer than the tail the list reads (its start more than TAIL_BYTES back): Kiro quitting in it
+# makes it Interrupted on the list too, not only inside the chat
+T3 = now - 400
+big = [row("big%d" % k, "tool_result", T3, toolCallId="y%d" % k, content="x" * 12000) for k in range(srv.TAIL_BYTES // 12000 + 5)]
+L = make("long", "Reduce LLM Dependency", mid_turn(T3) + big, T3)
+kiro(T3 - 3600)
+check("(the turn's start is outside the tail)", not any('"turn_start"' in ln for ln in srv.tail_raw(chat(L)["messages"])))
+check("long turn, Kiro running since before: Working", item(L)["state"] == "working", item(L))
+srv.WATCH.clear()
+srv.watch_once()
+drain()
+kiro(T3 + 60)
+i = item(L)
+check("long turn, Kiro quit in it: Interrupted on the list", i["state"] == "idle" and i["interrupted"] is True, i)
+check("...and in the side menu", any(n["id"] == L and n["kind"] == "interrupted" for n in srv.news_list()))
+check("...and in the chat", srv.chat_detail(L)["interrupted"] is True)
+srv.watch_once()
+got = [a for a in drain() if "Reduce LLM Dependency" in a.get("title", "")]
+check("...with its one Interrupted alert", len(got) == 1 and got[0]["message"] == "Interrupted. Tap to open it.", got)
+
+# 11. the first time recovered endings read as Interrupted: one more than a day old counts as seen
+OLDR = make("oldr", "Old recovered", mid_turn(now - 3 * 86400) + [recovered_end(now - 3 * 86400 + 30)], now - 3 * 86400, status="idle")
+seen = {}
+check("first run: it initialises once", srv._recovered_init(seen) is True and srv._recovered_init(seen) is False)
+check("...an old recovered ending counts as seen", seen.get(OLDR + srv.INT_KEY) == "e1", seen)
+check("...a recent one stays red", (R + srv.INT_KEY) not in seen and (Q + srv.INT_KEY) not in seen, seen)
 
 print("\n" + (str(len(fails)) + " FAILED" if fails else "ALL PASSED"))
 sys.exit(1 if fails else 0)

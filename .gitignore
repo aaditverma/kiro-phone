@@ -4,6 +4,7 @@
 /token
 /mac-key
 /access-key
+/authenticator
 /enabled.json
 /approvals.on
 /server.log
@@ -37,6 +38,7 @@ __pycache__/
 /prompting.json
 /prompt-count.json
 /prompts-sent.json
+/newchats.json
 /ext-key
 # Which finished chats the phone has opened (New reply), drafts typed on the phone, and its pins and archive
 /seen.json

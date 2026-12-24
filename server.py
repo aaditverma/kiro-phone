@@ -17,6 +17,7 @@ Privacy follows the other-chats rules: your messages, the assistant's replies
 token-like strings masked.
 """
 import atexit
+import base64
 import errno
 import hashlib
 import html
@@ -129,9 +130,9 @@ DEFAULT_DAYS = 7     # how long "approvals enable" lasts unless --days says othe
 MAX_DAYS = 30
 # Off-network key: a second wall that only guards requests arriving through a
 # tunnel (ngrok/Cloudflare). On the home network it never triggers. The Mac
-# mints it; the phone types it in; it lapses on its own after a couple of days.
+# mints it; the phone types it in; it lapses on its own after a week.
 ACCESS_KEY_FILE = os.environ.get("KIRO_PHONE_ACCESSKEY") or os.path.join(_TEST_DIR or ROOT, "access-key")
-ACCESS_KEY_TTL = float(os.environ.get("KIRO_PHONE_KEY_TTL", str(48 * 3600)))   # 48 hours
+ACCESS_KEY_TTL = float(os.environ.get("KIRO_PHONE_KEY_TTL", str(7 * 86400)))   # a week (48 hours until 22 Dec)
 ACCESS_KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O/1/I/L: easy to read off the Mac and type
 # Phone alerts through ntfy (ntfy.sh: a free push service with an Android app).
 # Off until `approvals notify` writes NOTIFY_FILE ({"topic", "on"}); the topic is a
@@ -210,6 +211,12 @@ BRIDGE_FRESH = float(os.environ.get("KIRO_PHONE_BRIDGE_FRESH", "8"))      # a br
 CONTROL_WAIT = float(os.environ.get("KIRO_PHONE_CONTROL_WAIT", "25"))     # seconds to wait for a Stop/Restore to finish
 CONTROL_MIN_BRIDGE = (0, 1, 3)   # Stop/Restore need a bridge at least this new (older ones can't do it)
 OPEN_MIN_BRIDGE = (0, 1, 4)      # a bridge this new opens a chat no window has loaded, then sends to it
+# A new chat from the phone (FEATURES #6, 23 Dec): the bridge in a Kiro window opened on that very workspace
+# runs Kiro's own New Chat (kiroAgent.sessions.create) and puts the first message in. 3 a day (his cap).
+NEWCHAT_DAILY = int(os.environ.get("KIRO_PHONE_NEWCHAT_DAILY", "3"))
+NEWCHAT_FILE = os.environ.get("KIRO_PHONE_NEWCHAT_FILE") or os.path.join(_TEST_DIR or ROOT, "newchats.json")
+NEWCHAT_MIN_BRIDGE = (0, 1, 7)   # a bridge this new can start a chat
+NEWCHAT_WAIT = float(os.environ.get("KIRO_PHONE_NEWCHAT_WAIT", "30"))     # seconds for a window to start it and take the words
 HOOK_DIR = os.path.join(HOME, ".kiro", "hooks")
 HOOK_FILE = os.path.join(HOOK_DIR, "kiro-phone-gate.json")
 NO_HOOK = os.environ.get("KIRO_PHONE_NO_HOOK") == "1"
@@ -547,8 +554,9 @@ def stranded_end(status, mtime):
 
 def unstrand(c, s):
     """A chat's turn summary, read as a turn Kiro gave up on when Kiro quit in the middle of it."""
-    if not c.get("stranded") or s.get("state") == "idle":
+    if not c.get("stranded") or (s.get("state") == "idle" and s.get("ended")):
         return s   # the log already shows the turn ended: only session.json's status was stale
+    # (idle with no turn end in the lines read: a turn longer than the tail, whose start is further back)
     s = dict(s)
     s.update(state="idle", label=None, activity=None, stopped=False, interrupted=True, failedEnd=c["stranded"])
     return s
@@ -646,7 +654,7 @@ def _chat_flags(c):
     raw = tail_raw(path)
     s = summarise_all(drop_reverted(raw))
     flags = {"state": s["state"], "finish": s["finish"], "failedEnd": s["failedEnd"], "last_ts": s["last_ts"],
-             "revert": ends_with_revert(raw)}
+             "revert": ends_with_revert(raw), "ended": s["ended"]}
     if key:
         _FLAGS[path] = (key, flags)
     return unstrand(c, flags)
@@ -705,6 +713,15 @@ def is_gate_ask(payload):
             and str(payload.get("question") or "").startswith(GATE_ASK_PREFIX))
 
 
+def turn_stop(p):
+    """Why a turn ended, from its turn_end payload: "end_turn", "cancelled" (a Stop), "error" (Kiro gave
+    up), ... When Kiro reopens a chat it left mid-turn (it quit, crashed or updated), it closes that turn
+    itself with stopReason "cancelled" and boundarySource "recovered" (seen 17 and 22 Dec). Nobody pressed
+    Stop: it reads as "error", so the chat stays Interrupted until it runs again (22 Dec)."""
+    stop = p.get("stopReason") or "end_turn"
+    if stop == "cancelled" and p.get("boundarySource") == "recovered":
+        return "error"
+    return stop
 def summarise_all(lines):
     pending = {}
     laptop = {}   # toolCallId -> when: laptop prompts the gate asked for, not yet answered
@@ -716,6 +733,7 @@ def summarise_all(lines):
     finish = None   # the last turn that ended normally (New reply, until the phone opens the chat)
     last_stop = None   # why the last turn ended: "end_turn", "cancelled", "error", ...
     failed = None   # the last turn that Kiro gave up on (stopReason "error"): "Interrupted"
+    failed_recovered = False   # ...and that ending was Kiro's own "recovered" one (see turn_stop)
     last_start = None   # the last turn's start: an archived chat that starts another comes out of the archive
     for line in lines:
         r = _chat_row(line)
@@ -734,11 +752,12 @@ def summarise_all(lines):
             pending.clear()
             laptop.clear()
             current_activity = None
-            last_stop = p.get("stopReason") or "end_turn"
+            last_stop = turn_stop(p)
             if last_stop == "end_turn":
                 finish = row.get("id") or ((ts or "") + "|end")
             elif last_stop == "error":
                 failed = row.get("id") or ((ts or "") + "|error")
+                failed_recovered = p.get("boundarySource") == "recovered"
         elif t == "user":
             last_user = mask(p.get("content"), 160)
         elif t == "assistant" and p.get("operationType") == "Say":
@@ -766,7 +785,11 @@ def summarise_all(lines):
             "last_ts": last_ts, "last_start": last_start, "finish": finish, "stopped": state == "idle" and last_stop == "cancelled",
             # Kiro gave up mid-turn (its red dot): told apart from a Stop, which is "cancelled"
             "interrupted": state == "idle" and last_stop == "error",
-            "failedEnd": failed if (state == "idle" and last_stop == "error") else None}
+            "failedEnd": failed if (state == "idle" and last_stop == "error") else None,
+            "recovered": state == "idle" and last_stop == "error" and failed_recovered,
+            # the last turn boundary in these lines is an end. False when the tail holds none at all (a
+            # turn longer than TAIL_BYTES): then session.json's in_progress is the only word on it.
+            "ended": last_stop is not None}
 
 
 # New reply: a chat whose last normal finish the phone hasn't opened yet shows green in the
@@ -800,6 +823,8 @@ def _seen_load():
         if _interrupted_init(_SEEN):
             _seen_save()
     if not _SEEN.get(STRAND_INIT) and _stranded_init(_SEEN):
+        _seen_save()
+    if not _SEEN.get(RECOVER_INIT) and _recovered_init(_SEEN):
         _seen_save()
     return _SEEN
 
@@ -859,6 +884,20 @@ def _stranded_init(seen, chats=None):
         if c.get("stranded") and c["mtime"] < cutoff:
             seen[c["id"] + INT_KEY] = c["stranded"]
     seen[STRAND_INIT] = 1
+    return True
+RECOVER_INIT = "#recovered-init"
+def _recovered_init(seen, chats=None):
+    """The first time Kiro's "recovered" ending reads as Interrupted (22 Dec, see turn_stop): a chat whose
+    last turn ended that way more than a day ago counts as seen, so nothing old turns red."""
+    if seen.get(RECOVER_INIT):
+        return False
+    now = datetime.now(timezone.utc)
+    for c in (chats if chats is not None else all_chats()):
+        s = summarise_all(tail_lines(c["messages"]))
+        when = parse_ts(s["last_ts"]) if s["last_ts"] else None
+        if s["recovered"] and (when is None or (now - when).total_seconds() > 86400):
+            seen[c["id"] + INT_KEY] = s["failedEnd"]
+    seen[RECOVER_INIT] = 1
     return True
 def is_interrupted(chat_id, failed_end):
     return bool(failed_end) and is_new_reply(chat_id + INT_KEY, failed_end)
@@ -1076,13 +1115,19 @@ def upload_folder(c):
     return d
 
 
-def save_upload(chat_id, filename, data):
-    c = next((x for x in all_chats() if x["id"] == chat_id), None)
-    if c is None:
-        raise ValueError("That chat isn't on this Mac.")
-    st = send_state(c)
-    if st["show"] != "box":
-        raise ValueError(st.get("note") or "This chat can't take a message from the phone.")
+def save_upload(chat_id, filename, data, project=""):
+    if project and not chat_id:   # a new chat's first message (FEATURES #6): into its workspace
+        st = newchat_state(project)
+        if not st.get("can"):
+            raise ValueError(st.get("note") or "Prompting is off here.")
+        c = newchat_target(project)
+    else:
+        c = next((x for x in all_chats() if x["id"] == chat_id), None)
+        if c is None:
+            raise ValueError("That chat isn't on this Mac.")
+        st = send_state(c)
+        if st["show"] != "box":
+            raise ValueError(st.get("note") or "This chat can't take a message from the phone.")
     ext, kind = sniff_upload(data, filename)
     if not ext:
         raise ValueError("Only pictures (PNG, JPG or WebP), PDFs, Word and text files can be sent.")
@@ -2343,7 +2388,7 @@ def mac_status():
             rows.append({"name": e["name"], "path": e["path"], "left": left_label(k) or "lapsed",
                          "until": e["until"], "on": k in STATE.on or k in STATE.arming,
                          "arming": k in STATE.arming})
-    return {"workspaces": rows, "access_key": access_key_status(), "alerts": bool(ntfy_topic()),
+    return {"workspaces": rows, "access_key": access_key_status(), "authenticator": totp_enabled(), "alerts": bool(ntfy_topic()),
             "tunnel": TUNNEL["url"] or None}
 
 
@@ -2687,6 +2732,108 @@ def send_prompt(chat_id, text, files=None):
     return {"ok": True, "left": max(0, PROMPT_DAILY - prompts_used_today())}
 
 
+def newchats_today():
+    try:
+        d = json.load(open(NEWCHAT_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(d, dict) or d.get("date") != _today():
+        return 0
+    try:
+        return max(0, int(d.get("count") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _count_newchat():
+    _atomic_write(NEWCHAT_FILE, json.dumps({"date": _today(), "count": newchats_today() + 1}) + "\n")
+
+
+def folder_windows(path):
+    """Live bridges in a Kiro window opened on exactly this workspace's folder. A new chat starts with its
+    window's folders, so a window on a parent folder (Desktop for a project inside it) would put it in the
+    wrong workspace."""
+    ws = _norm_dir(path or "")
+    now = time.time()
+    with STATE.lock:
+        return {w: b for w, b in STATE.bridges.items()
+                if ws and now - b["seen"] <= BRIDGE_FRESH and b.get("ok") and ws in b.get("folders", [])}
+
+
+def newchat_state(key):
+    """The home list's new-chat button for this workspace: hidden unless its approvals and Prompting are on;
+    greyed, with the reason, until it can start one now."""
+    path = prompt_enabled_path(key)
+    with STATE.lock:
+        on = path is not None and key in active_keys() and key in STATE.prompt_on
+        starting = sum(1 for j in STATE.jobs.values() if j.get("kind") == "create" and j["state"] == "offering")
+    if not on:
+        return {"show": False}
+    name = project_name(path)
+    left = max(0, NEWCHAT_DAILY - newchats_today() - starting)
+    base = {"show": True, "can": False, "left": left, "daily": NEWCHAT_DAILY}
+    if left <= 0:
+        return dict(base, note=f"{NEWCHAT_DAILY} new chats today. More tomorrow.")
+    if prompts_used_today() >= PROMPT_DAILY:
+        return dict(base, note=f"{PROMPT_DAILY} of {PROMPT_DAILY} messages used today.")
+    wins = folder_windows(path)
+    if not wins:
+        return dict(base, note=f"Open {name} in a Kiro window on your Mac.")
+    if not any(_ver_tuple(b.get("version")) >= NEWCHAT_MIN_BRIDGE for b in wins.values()):
+        return dict(base, note=f"Reload the {name} window on the Mac first.")
+    return dict(base, can=True)
+
+
+def newchat_target(key):
+    """A stand-in chat for a new chat's first message: its workspace, no id yet."""
+    path = prompt_enabled_path(key) or ""
+    return {"id": "", "projKey": key, "projPath": path}
+
+
+def new_chat(key, text, files=None):
+    """The phone's new chat: check as a Send does, then wait (at most NEWCHAT_WAIT) for a Kiro window on that
+    workspace to start a chat and take its first message. Returns {"ok", "chatId", "left"} or raises
+    ValueError with what to show on the phone."""
+    text = (text if isinstance(text, str) else "").strip()
+    if not text and not files:
+        raise ValueError("Type a message first.")
+    if len(text) > PROMPT_MAX_CHARS:
+        raise ValueError(f"That's {len(text):,} characters; {PROMPT_MAX_CHARS:,} at most.")
+    key = str(key or "")
+    with STATE.lock:   # the checks and the new job are one step, as for a Send
+        st = newchat_state(key)
+        if not st.get("show"):
+            raise ValueError("Prompting is off here.")
+        if not st.get("can"):
+            raise ValueError(st.get("note") or "Can't start a chat here now.")
+        if prompts_used_today() + sum(1 for j in STATE.jobs.values() if j["state"] == "offering") >= PROMPT_DAILY:
+            raise ValueError(f"{PROMPT_DAILY} of {PROMPT_DAILY} messages used today.")
+        c = newchat_target(key)
+        extra = attached_text(c, files)
+        if extra:
+            text = (text + "\n\n" + extra) if text else extra
+        jid = secrets.token_hex(6)
+        job = {"id": jid, "kind": "create", "chat": "", "project": key, "path": c["projPath"], "text": text,
+               "open": False, "title": "", "tried": set(), "offered_to": None, "offered_at": 0.0,
+               "state": "offering", "error": None, "created": time.time(), "event": threading.Event()}
+        STATE.jobs[jid] = job
+    job["event"].wait(NEWCHAT_WAIT)
+    with STATE.lock:
+        if job["state"] == "offering":
+            job["state"] = "failed"
+            job["error"] = "Couldn't start a chat on the Mac. Try again."
+        state, error, cid = job["state"], job["error"], job["chat"]
+        if state == "failed":
+            STATE.jobs.pop(jid, None)
+    if state == "failed":
+        raise ValueError(error)
+    for _ in range(30):   # Kiro writes the new chat's folder as it starts; the phone opens it next
+        if any(x["id"] == cid for x in all_chats()):
+            break
+        time.sleep(0.2)
+    return {"ok": True, "chatId": cid, "left": max(0, PROMPT_DAILY - prompts_used_today())}
+
+
 def control_job(chat_id, kind, message_id=None):
     """The phone's Stop or Restore: make a job the bridge in a Kiro window carries out against
     Kiro's own agent, and wait (at most CONTROL_WAIT) for it to finish. Returns {"ok": True} or
@@ -2748,7 +2895,14 @@ def ext_next(window, folders, ok, version=""):
                 j["offered_to"] = None
             if j["offered_to"] or window in j["tried"]:
                 continue
-            if j.get("kind", "prompt") in ("prompt", "restore"):
+            if j.get("kind") == "create":
+                # a new chat: only a new-enough bridge in a window opened on that very workspace
+                ws = _norm_dir(j["path"])
+                first = [w for w, b in live.items() if w not in j["tried"] and ws and ws in b["folders"]
+                         and _ver_tuple(b.get("version")) >= NEWCHAT_MIN_BRIDGE]
+                if window not in first:
+                    continue
+            elif j.get("kind", "prompt") in ("prompt", "restore"):
                 ws = _norm_dir(j["path"])
                 def holds(b):
                     return any(ws == f or ws.startswith(f + "/") for f in b["folders"] if f)
@@ -2767,13 +2921,15 @@ def ext_next(window, folders, ok, version=""):
     return None
 
 
-def ext_result(window, jid, outcome, reason=""):
-    """A bridge reporting what Kiro did with a prompt it was given."""
+def ext_result(window, jid, outcome, reason="", chat_id=""):
+    """A bridge reporting what Kiro did with a prompt it was given (or, for a new chat, the chat it started)."""
     reason = mask(reason or "", 300)
     with STATE.lock:
         j = STATE.jobs.get(jid)
         if not j:
             return False
+        if j.get("kind") == "create":
+            return _create_result(j, window, outcome, chat_id)
         if j.get("kind", "prompt") != "prompt":
             # a Stop or Restore: the bridge reports "done" or "failed" once, and control_job (still
             # waiting on the event) reads the state and removes the job.
@@ -2815,6 +2971,40 @@ def ext_result(window, jid, outcome, reason=""):
             if x["state"] != "offering" and time.time() - x["created"] > 3600:
                 STATE.jobs.pop(k, None)
         return True
+
+
+def _create_result(j, window, outcome, chat_id):
+    """A new chat's steps, from the bridge (caller holds STATE.lock): "created" with the chat Kiro started,
+    then "accepted" once it took the first message, then "done". A window that couldn't start one hands the job
+    on; once a chat exists, it's never started twice."""
+    m = re.fullmatch(r"(?:sess_)?([0-9A-Za-z][0-9A-Za-z-]{7,79})", chat_id or "")
+    if outcome == "created" and j["state"] == "offering" and m and not j["chat"]:
+        j["chat"] = "sess_" + m.group(1)
+    elif outcome == "accepted" and j["state"] == "offering" and j["chat"]:
+        j["state"] = "accepted"
+        _count_prompt()
+        _count_newchat()
+        _record_sent(j["chat"])   # so the chat shows the first message as "from your phone"
+        j["event"].set()
+    elif outcome == "refused" and j["state"] == "offering":
+        if j["chat"]:
+            j["state"], j["error"] = "failed", "Kiro started the chat but didn't take the message. Open it on the Mac."
+            j["event"].set()
+        else:
+            j["tried"].add(window)
+            j["offered_to"] = None
+            left = [w for w, b in folder_windows(j["path"]).items()
+                    if _ver_tuple(b.get("version")) >= NEWCHAT_MIN_BRIDGE and w not in j["tried"]]
+            if not left:
+                j["state"], j["error"] = "failed", "Couldn't start a chat on the Mac. Try again."
+                j["event"].set()
+    elif outcome in ("done", "failed"):
+        if j["state"] == "offering":
+            j["state"], j["error"] = "failed", "Couldn't start a chat on the Mac. Try again."
+            j["event"].set()
+        else:
+            STATE.jobs.pop(j["id"], None)
+    return True
 
 
 def ensure_ext_key():
@@ -3228,6 +3418,7 @@ def chat_moment(lines):
     (id, why it ended, the last reply), whether a turn is running, when it last
     wrote anything, and its unanswered laptop prompts."""
     end_id = stop = None
+    recovered = False
     say = reply = ""
     in_turn = False
     last_ts = None
@@ -3247,7 +3438,8 @@ def chat_moment(lines):
             say = str(p.get("content") or "")
         elif t == "turn_end":
             in_turn = False
-            stop = p.get("stopReason") or "end_turn"
+            stop = turn_stop(p)
+            recovered = p.get("boundarySource") == "recovered"
             end_id = row.get("id") or f'{row.get("timestamp")}|{stop}'
             reply = say
             prompts.clear()
@@ -3256,10 +3448,13 @@ def chat_moment(lines):
                 prompts.add(p.get("toolCallId"))
         elif t == "interaction_resolved":
             prompts.discard(p.get("toolCallId"))
-    return {"end": end_id, "stop": stop, "reply": reply, "in_turn": in_turn,
+    return {"end": end_id, "stop": stop, "recovered": recovered, "reply": reply, "in_turn": in_turn,
             "last_ts": last_ts, "prompts": prompts}
 
 
+def _mid_turn(m):
+    """A turn is running by these lines, or they hold no turn end at all (a turn longer than the tail)."""
+    return m["in_turn"] or not m["end"]
 def finish_message(m, status):
     """An alert's text for a turn that just ended, or None when you stopped it."""
     stop = m["stop"]
@@ -3305,7 +3500,7 @@ def watch_once():
         w = WATCH.get(c["id"])
         if w is None:
             WATCH[c["id"]] = {"end": m["end"], "prompts": set(m["prompts"]), "quiet": False, "revert": rev,
-                              "stranded": c.get("stranded") if m["in_turn"] else None}
+                              "stranded": c.get("stranded") if _mid_turn(m) else None}
             continue
         if rev and rev != w.get("revert"):
             # a restore just happened on this chat. Its now-last finished turn is an older one, so
@@ -3322,10 +3517,12 @@ def watch_once():
         if m["end"] and m["end"] != w["end"]:
             w["end"] = m["end"]
             msg = finish_message(m, c.get("status"))
+            if m["recovered"] and w.get("stranded"):
+                msg = None   # Kiro reopened a chat it quit in: its "Interrupted" alert went when it quit
             if msg:
                 alert(alert_name(c), msg, ALERT_PRIORITY, c["id"], tags=["warning"] if m["stop"] == "error" else None)
         # Kiro quit in the middle of this chat's turn: the same alert as a turn Kiro gave up on, once
-        left = c.get("stranded") if m["in_turn"] else None
+        left = c.get("stranded") if _mid_turn(m) else None
         if left and left != w.get("stranded"):
             alert(alert_name(c), "Interrupted. Tap to open it.", ALERT_PRIORITY, c["id"], tags=["warning"])
         w["stranded"] = left
@@ -3859,6 +4056,8 @@ def mint_unlock_cookie(rec, secure=False):
 
 
 def _hours_label(secs):
+    if secs >= 2 * 86400:
+        return f"{int(round(secs / 86400.0))} days left"
     if secs >= 3600:
         return f"{int(round(secs / 3600.0))}h left"
     return f"{max(1, int(round(secs / 60.0)))}m left"
@@ -3872,6 +4071,148 @@ def access_key_status():
     if left <= 0:
         return {"active": False, "left": "expired", "expires": rec["expires"]}
     return {"active": True, "left": _hours_label(left), "expires": rec["expires"]}
+
+
+# Authenticator sign-in (22 Dec): for a phone away from home with no access key. Set up once at the Mac
+# (`approvals authenticator`: a setup key typed into an authenticator app, then one of its codes to
+# confirm). Then a 6-digit code typed in the key screen's box, through the tunnel only, signs in and hands
+# back a fresh week-long access key, once. Nothing on the key screen says codes work. Each code works
+# once, codes from one 30 s step either side of the Mac's clock count, and 5 wrong codes in a row pause
+# codes for TOTP_PAUSE (the access key still works meanwhile). A code sign-in and a pause each alert the
+# phone. The setup key is kept in TOTP_FILE (0600, one line, base32); `approvals authenticator off`
+# deletes it. Standard TOTP (RFC 6238: SHA-1, 6 digits, 30 s), so any authenticator app works.
+TOTP_FILE = os.environ.get("KIRO_PHONE_TOTP") or os.path.join(_TEST_DIR or ROOT, "authenticator")
+TOTP_STEP = 30
+TOTP_TRIES = 5
+TOTP_PAUSE = float(os.environ.get("KIRO_PHONE_TOTP_PAUSE", str(15 * 60)))
+TOTP_SETUP_TTL = 600   # seconds a setup key waits for its confirming code
+_TOTP = {"lock": threading.Lock(), "fails": 0, "paused_until": 0.0, "last_step": 0, "pending": None}
+
+
+def totp_code(secret, step):
+    """The 6-digit code for one 30 s step (RFC 4226's truncation over HMAC-SHA1)."""
+    h = hmac.new(secret, struct.pack(">Q", int(step)), hashlib.sha1).digest()
+    o = h[-1] & 0x0F
+    return "%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def _b32_secret(text):
+    s = re.sub(r"[^A-Za-z2-7]", "", text or "").upper()
+    try:
+        return base64.b32decode(s + "=" * (-len(s) % 8)) if len(s) >= 16 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _read_totp():
+    """The authenticator's secret (bytes), or None when none is set up."""
+    try:
+        return _b32_secret(open(TOTP_FILE, encoding="utf-8").read())
+    except OSError:
+        return None
+
+
+def totp_enabled():
+    return _read_totp() is not None
+
+
+def _totp_match(secret, code, now, after=0):
+    """The step `code` belongs to (the current one or one either side, later than `after`), or None.
+    Every candidate is compared, in constant time, so the answer's timing says nothing."""
+    cur = int(now // TOTP_STEP)
+    hit = None
+    for st in (cur - 1, cur, cur + 1):
+        if hmac.compare_digest(totp_code(secret, st), code) and st > after:
+            hit = st
+    return hit
+
+
+def totp_begin():
+    """Mac only. A new setup key, kept in memory until a code from it confirms it (TOTP_SETUP_TTL). Any
+    authenticator already set up keeps working until then."""
+    raw = secrets.token_bytes(20)
+    key = base64.b32encode(raw).decode("ascii").rstrip("=")
+    with _TOTP["lock"]:
+        _TOTP["pending"] = {"secret": raw, "at": time.time()}
+    return {"secret": " ".join(key[i:i + 4] for i in range(0, len(key), 4)), "account": "Kiro Phone",
+            "replaces": totp_enabled()}
+
+
+def totp_confirm(code):
+    """Mac only. Save the pending setup key once `code` comes from it. {"ok": False, "error"} otherwise."""
+    code = re.sub(r"\s", "", str(code or ""))
+    now = time.time()
+    with _TOTP["lock"]:
+        p = _TOTP["pending"]
+        if not p or now - p["at"] > TOTP_SETUP_TTL:
+            _TOTP["pending"] = None
+            return {"ok": False, "error": "That setup key has lapsed. Run approvals authenticator again.", "again": False}
+        if not re.fullmatch(r"\d{6}", code):
+            return {"ok": False, "error": "Type the 6 digits the app shows.", "again": True}
+        step = _totp_match(p["secret"], code, now)
+        if step is None:
+            return {"ok": False, "error": "That code doesn't match. Check the setup key in the app, and that "
+                                          "the phone's clock is set automatically.", "again": True}
+        old = os.umask(0o077)
+        try:
+            _atomic_write(TOTP_FILE, base64.b32encode(p["secret"]).decode("ascii").rstrip("=") + "\n")
+        finally:
+            os.umask(old)
+        _TOTP.update(pending=None, fails=0, paused_until=0.0, last_step=step)   # the confirming code is used up
+    return {"ok": True, "message": "Done. Away from home, type a code from the app where the key screen asks "
+                                   "for your access key.\nTo remove it: approvals authenticator off"}
+
+
+def totp_off():
+    """Mac only. Delete the setup key: codes stop working at once."""
+    with _TOTP["lock"]:
+        _TOTP.update(pending=None, fails=0, paused_until=0.0)
+        try:
+            os.remove(TOTP_FILE)
+            gone = True
+        except FileNotFoundError:
+            gone = False
+    if not gone:
+        return {"message": "No authenticator was set up. Nothing to change."}
+    return {"message": "The authenticator is removed: its codes no longer sign in. Delete the Kiro Phone "
+                       "entry from the app too."}
+
+
+def _clock(t):
+    return time.strftime("%I:%M %p", time.localtime(t)).lstrip("0")
+
+
+def check_totp(code, now=None):
+    """A code typed on the key screen through the tunnel. ("ok",), ("wrong", tries left),
+    ("paused", until), or None when no authenticator is set up."""
+    now = time.time() if now is None else now
+    with _TOTP["lock"]:
+        if _TOTP["paused_until"] > now:
+            return ("paused", _TOTP["paused_until"])
+        secret = _read_totp()
+        if secret is None:
+            return None
+        step = _totp_match(secret, code, now, after=_TOTP["last_step"])
+        if step is not None:
+            _TOTP.update(last_step=step, fails=0)
+            result = ("ok",)
+        else:
+            _TOTP["fails"] += 1
+            if _TOTP["fails"] >= TOTP_TRIES:
+                _TOTP.update(fails=0, paused_until=now + TOTP_PAUSE)
+                result = ("paused", _TOTP["paused_until"])
+            else:
+                result = ("wrong", TOTP_TRIES - _TOTP["fails"])
+    if result[0] == "ok":
+        print("  sign-in: an authenticator code was accepted through the tunnel", flush=True)
+        alert("Kiro Phone", "Signed in with an authenticator code. Not you? On the Mac, run "
+                            "approvals authenticator off.", ALERT_PRIORITY, None, tags=["key"])
+    elif result[0] == "paused":
+        mins = max(1, int(round(TOTP_PAUSE / 60)))
+        print(f"  sign-in: {TOTP_TRIES} wrong authenticator codes; codes paused for {mins} min", flush=True)
+        alert("Kiro Phone", f"{TOTP_TRIES} wrong authenticator codes in a row. Code sign-in is paused for "
+                            f"{mins} minutes.", ALERT_PRIORITY, None, tags=["warning"])
+    return result
 
 
 CTYPES = {
@@ -3975,8 +4316,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return {}
 
     def _upload(self):
-        """POST /api/upload?chat=<id>: one picture or document as the body, its name in X-File-Name."""
-        chat_id = parse_qs(urlparse(self.path).query).get("chat", [""])[0]
+        """POST /api/upload?chat=<id> (or ?project=<key> for a new chat's first message): one picture or document
+        as the body, its name in X-File-Name."""
+        q = parse_qs(urlparse(self.path).query)
+        chat_id, project = q.get("chat", [""])[0], q.get("project", [""])[0]
         try:
             n = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -3996,7 +4339,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(413, json.dumps({"error": f"That file is over {limit // (1024 * 1024)} MB."}))
         data = self.rfile.read(n)
         try:
-            r = save_upload(chat_id, unquote(self.headers.get("X-File-Name", "") or ""), data)
+            r = save_upload(chat_id, unquote(self.headers.get("X-File-Name", "") or ""), data, project=project)
         except UploadTooBig as e:
             return self._send(413, json.dumps({"error": str(e)}))
         except ValueError as e:
@@ -4065,6 +4408,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "chats": chat_list(assigns, key), "folders": folders,
                 "foldersAvailable": folders_available(),
                 "project": {"key": key, "approvable": enabled, "left": left_label(key) if enabled else None},
+                "newChat": newchat_state(key),
                 "state": state_json()}))
         if path == "/api/chat":
             q = parse_qs(urlparse(self.path).query)
@@ -4079,9 +4423,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                           draft=(dr.get("text") if isinstance(dr, dict) else "") or "")
             return self._send(200, json.dumps(detail))
         if path == "/api/skills":
-            # the / list in a chat's message box: the skills that chat can use (FEATURES #47)
+            # the / list in a chat's message box: the skills that chat can use (FEATURES #47); for a new chat's
+            # first message, the workspace's (?project=)
             q = parse_qs(urlparse(self.path).query)
-            c = next((x for x in all_chats() if x["id"] == q.get("chat", [""])[0]), None)
+            pk = q.get("project", [""])[0]
+            c = (newchat_target(pk) if pk and prompt_enabled_path(pk) else
+                 next((x for x in all_chats() if x["id"] == q.get("chat", [""])[0]), None))
             if c is None:
                 return self._send(404, json.dumps({"error": "not found"}))
             return self._send(200, json.dumps({"skills": skills_for(c)}))
@@ -4151,6 +4498,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 r = mac_status()
             elif path == "/mac/key":
                 r = generate_access_key()
+            elif path == "/mac/totp/begin":
+                r = totp_begin()
+            elif path == "/mac/totp/confirm":
+                r = totp_confirm(body.get("code"))
+            elif path == "/mac/totp/off":
+                r = totp_off()
             elif path == "/mac/notify":
                 r = notify_setup(str(body.get("action") or "on"))
             elif path == "/mac/prompt/enable":
@@ -4184,7 +4537,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"job": job}))
         if path == "/ext/result":
             ok = ext_result(window, str(body.get("id") or ""), str(body.get("outcome") or ""),
-                            str(body.get("reason") or ""))
+                            str(body.get("reason") or ""), str(body.get("chatId") or ""))
             return self._send(200, json.dumps({"ok": ok}))
         return self._send(404, json.dumps({"error": "not found"}))
 
@@ -4233,7 +4586,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self._read_body()
         # The off-network key screen posts here; allowed even while locked.
         if path == "/api/unlock":
-            rec = check_access_key(str(body.get("key", "")))
+            supplied = str(body.get("key", ""))
+            code = re.sub(r"\s", "", supplied)
+            # 6 digits through the tunnel, with an authenticator set up: an authenticator code (no access
+            # key has 6 characters). Otherwise it's read as a key like anything else.
+            if self._remote() and re.fullmatch(r"\d{6}", code) and totp_enabled():
+                r = check_totp(code)
+                if r and r[0] == "ok":
+                    new = generate_access_key()
+                    rec = _read_access_key()
+                    return self._send(200, json.dumps({"ok": True, "newKey": new["key"], "expires": new["expires"]}),
+                                      extra={"Set-Cookie": mint_unlock_cookie(rec, secure=True)})
+                if r and r[0] == "paused":
+                    return self._send(403, json.dumps({
+                        "ok": False, "pausedUntil": int(r[1]),
+                        "error": f"Too many tries. Codes work again at {_clock(r[1])}. Your access key still works."}))
+                if r:
+                    n = r[1]
+                    return self._send(403, json.dumps({"ok": False, "triesLeft": n,
+                                                       "error": f"That didn't work. {n} {'try' if n == 1 else 'tries'} left."}))
+            rec = check_access_key(supplied)
             if not rec:
                 return self._send(403, json.dumps({"ok": False, "error": "That key is wrong or has expired."}))
             return self._send(200, json.dumps({"ok": True}),
@@ -4277,6 +4649,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # port of this host can't either (do_POST turns away a cookie-only text/plain or form POST).
             try:
                 r = send_prompt(str(body.get("chatId") or ""), body.get("text"), body.get("files"))
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps(r))
+        if path == "/api/newchat":
+            # A new chat in this workspace, with its first message (FEATURES #6). Same origin rules as /api/prompt.
+            try:
+                r = new_chat(str(body.get("project") or ""), body.get("text"), body.get("files"))
             except ValueError as e:
                 return self._send(400, json.dumps({"error": str(e)}))
             return self._send(200, json.dumps(r))

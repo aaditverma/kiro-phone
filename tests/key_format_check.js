@@ -10,11 +10,15 @@ const vm = require("vm");
 const html = fs.readFileSync(path.join(__dirname, "..", "web", "locked.html"), "utf8");
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const handlers = {};
-const el = (id) => ({ id, value: "", textContent: "", disabled: false, focus() {}, select() {},
+const el = (id) => ({ id, value: "", textContent: "", disabled: false, hidden: false, innerHTML: "", attrs: {},
+                      focus() {}, select() {}, setAttribute(k, v) { this.attrs[k] = v; },
+                      classList: { add() {}, remove() {} },
                       addEventListener(type, fn) { handlers[id + ":" + type] = fn; } });
-const els = { form: el("form"), key: el("key"), go: el("go"), err: el("err") };
+const els = {};
+["form", "key", "go", "err", "ghost", "card", "done"].forEach((id) => { els[id] = el(id); });
 vm.runInContext(script, vm.createContext({
-  document: { getElementById: (id) => els[id] }, window: { location: { reload() {} } },
+  document: { getElementById: (id) => els[id] || (els[id] = el(id)), addEventListener() {} },
+  window: { location: { reload() {} } }, setTimeout, clearTimeout, Promise,
   fetch: () => Promise.reject(new Error("offline")), console,
 }));
 
@@ -53,6 +57,19 @@ check("pasting with hyphens", input.value, "ABCD-EFGH-JKLM-NPQR");
 reset(); paste(" ab cd ");
 check("spaces and the like are dropped", input.value, "ABCD-");
 
+// an authenticator code (22 Dec): up to 6 digits stay as typed, so 482913 isn't shown as 4829-13
+reset(); type("4829");
+check("four digits: no hyphen (it may be a code)", input.value, "4829");
+type("13");
+check("six digits stay as typed", input.value, "482913");
+reset(); paste("482 913");
+check("a pasted code with a space", input.value, "482913");
+reset(); type("4829131");
+check("a seventh character: the key's hyphens come back", input.value, "4829-131");
+reset(); type("4829a");
+check("a letter after digits: the hyphens come back", input.value, "4829-A");
+reset(); type("2345"); type("6789abcdefgh");
+check("a key that starts with digits still comes out whole", input.value, "2345-6789-ABCD-EFGH");
 reset(); input.value = "ABCD"; fire("insertCompositionText", true);
 check("nothing changes while the keyboard is composing", input.value, "ABCD");
 handlers["key:compositionend"]();

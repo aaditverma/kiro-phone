@@ -16,6 +16,10 @@
   .card { width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--line);
           border-radius: 16px; padding: 28px 22px; }
   .icon { font-size: 1.7rem; line-height: 1; }
+  .signin-ghost { display: block; height: 64px; margin: -4px 0 0 -6px; overflow: visible; filter: drop-shadow(0 0 10px rgba(155, 120, 255, .3)); }
+  .signin-ghost .g-box { transform-box: fill-box; transform-origin: center; animation: g-carry 1.2s ease-in-out infinite; }
+  @keyframes g-carry { 50% { transform: translateY(-2px) rotate(-2deg); } }
+  @media (prefers-reduced-motion: reduce) { .signin-ghost .g-box { animation: none; } }
   h1 { margin: 14px 0 6px; font-size: 1.3rem; font-weight: 650; }
   p { margin: 0 0 20px; color: var(--muted); font-size: 0.92rem; line-height: 1.45; }
   label { display: block; font-size: 0.78rem; color: var(--muted); margin: 0 0 8px; letter-spacing: .02em; }
@@ -34,7 +38,9 @@
 </head>
 <body>
   <div class="card">
-    <div class="icon">&#128273;</div>
+    <!-- Kiro’s ghost moving house: a new tunnel address. A copy of ghost.js’s "box" pose (this page can’t load it
+         before you sign in); tests/ghost_check.js keeps the two the same. -->
+    <div class="icon"><svg class="ghost g-box signin-ghost" viewBox="0 0 110 106" aria-hidden="true" focusable="false"><path class="g-shape" d="M25,58 C25,30 39,14 55,14 C71,14 85,30 85,58 L85,92 Q80,100 74,92 Q68,84 62,92 Q55,100 48,92 Q42,84 36,92 Q30,100 25,92 Z" fill="#F4F1FF"/><g class="g-eyes"><ellipse cx="46" cy="47" rx="4.5" ry="6.5" fill="#1B1530"/><ellipse cx="64" cy="47" rx="4.5" ry="6.5" fill="#1B1530"/></g><ellipse cx="38" cy="62" rx="5" ry="3" fill="#FF9EC4" opacity=".75"/><ellipse cx="72" cy="62" rx="5" ry="3" fill="#FF9EC4" opacity=".75"/><g class="g-box"><path d="M32,66 L26,58 L50,58 L55,66 Z" fill="#D9A464"/><path d="M78,66 L84,58 L60,58 L55,66 Z" fill="#D9A464"/><rect x="32" y="66" width="46" height="30" rx="2.5" fill="#C48A48"/><rect x="51" y="66" width="8" height="30" fill="#E8C690" opacity=".9"/><path d="M38,88 H46" stroke="#9A6A34" stroke-width="2" stroke-linecap="round"/></g><ellipse cx="33" cy="70" rx="4.5" ry="4" fill="#F4F1FF"/><ellipse cx="77" cy="70" rx="4.5" ry="4" fill="#F4F1FF"/></svg></div>
     <h1>Sign in to Kiro Phone</h1>
     <p>This browser isn't signed in at this address yet. Paste your sign-in token, or your old sign-in link.</p>
     <form id="form">

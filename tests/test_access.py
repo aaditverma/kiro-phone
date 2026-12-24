@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The off-network key gate. A request that arrives through a tunnel (a
-forwarding header present) must show the 48h access key before it can see
+forwarding header present) must show the access key (a week) before it can see
 anything; a request on the home network never has to. Runs a throwaway server
 with its own temp key files on its own port. Never touches the real keys, the
 real rules, or the server on 8787."""
@@ -46,7 +46,8 @@ os.makedirs(sessions)
 env = os.environ.copy()
 env.update(KIRO_PHONE_PERM=perm, KIRO_PHONE_NO_HOOK="1", KIRO_PHONE_ROOT=APP, KIRO_PHONE_CAFFEINATE="",
            KIRO_PHONE_SESSIONS=sessions, KIRO_PHONE_LAYOUT=layout, KIRO_PHONE_PORT=PORT,
-           KIRO_PHONE_MACKEY=mackey, KIRO_PHONE_ACCESSKEY=accesskey, KIRO_PHONE_REQUEST_TIMEOUT="2")
+           KIRO_PHONE_MACKEY=mackey, KIRO_PHONE_ACCESSKEY=accesskey, KIRO_PHONE_REQUEST_TIMEOUT="2",
+           KIRO_PHONE_TOTP=os.path.join(tmp, "authenticator"), KIRO_PHONE_TOTP_PAUSE="3")
 srv = subprocess.Popen([sys.executable, "server.py"], cwd=APP, env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -256,6 +257,70 @@ try:
     s, hd, b = req("POST", "/api/disconnect", {}, headers={**tok, **fwd})
     check("logging out through the tunnel clears a Secure cookie with a Secure one",
           "Max-Age=0" in cookie_line(hd, "kp_unlock") and secure(cookie_line(hd, "kp_unlock")), cookie_line(hd, "kp_unlock"))
+    # The authenticator (22 Dec): 6 digits typed in the key box, through the tunnel, once it's set up at
+    # the Mac. This test's own TOTP, so the server's is checked against something independent.
+    import base64, hashlib, hmac, struct
+    def code_at(secret, t):
+        h = hmac.new(secret, struct.pack(">Q", int(t // 30)), hashlib.sha1).digest()
+        o = h[-1] & 15
+        return "%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+    WRONG_KEY = "That key is wrong or has expired."
+    s, hd, b = req("POST", "/api/unlock", {"key": "123456"}, headers={**tok, **fwd})
+    check("not set up: 6 digits are just a wrong key", s == 403 and jbody(b).get("error") == WRONG_KEY and "triesLeft" not in jbody(b), (s, b))
+    s, hd, b = req("POST", "/mac/totp/begin", {}, headers={**mac, **fwd})
+    check("setting it up can't be done through the tunnel", s == 403, (s, b))
+    s, hd, b = req("POST", "/mac/totp/begin", {}, headers=mac)
+    sk = jbody(b).get("secret", "").replace(" ", "")
+    SEC = base64.b32decode(sk + "=" * (-len(sk) % 8)) if sk else b""
+    check("the Mac gets a setup key", s == 200 and len(SEC) == 20, (s, b))
+    t0 = time.time()
+    s, hd, b = req("POST", "/mac/totp/confirm", {"code": code_at(SEC, t0)}, headers=mac)
+    check("...and confirms it with a code", s == 200 and jbody(b).get("ok") is True, (s, b))
+    s, hd, b = req("POST", "/mac/status", {}, headers=mac)
+    check("status: set up", jbody(b).get("authenticator") is True, b)
+    good = code_at(SEC, t0 + 30)   # the confirming code is used up; the next one is in the window
+    s, hd, b = req("POST", "/api/unlock", {"key": good}, headers=fwd)
+    check("a code still needs the sign-in token", s == 401, (s, b))
+    s, hd, b = req("POST", "/api/unlock", {"key": good}, headers={**tok, **fwd})
+    j = jbody(b)
+    NEW = j.get("newKey", "")
+    check("a code through the tunnel signs in, with a new key", s == 200 and j.get("ok") is True
+          and re.fullmatch(r"[A-Z2-9]{4}(-[A-Z2-9]{4}){3}", NEW or "") and abs(j.get("expires", 0) - time.time() - 7 * 86400) < 30, (s, b))
+    ck2 = {"Cookie": "kp_unlock=" + (set_cookie(hd, "kp_unlock") or "")}
+    check("...its unlock cookie is Secure", secure(cookie_line(hd, "kp_unlock")), cookie_line(hd, "kp_unlock"))
+    s, hd, b = req("GET", "/api/state", headers={**tok, **fwd, **ck2})
+    check("...and opens the app", s == 200, (s, b))
+    s, hd, b = req("POST", "/api/unlock", {"key": KEY2}, headers={**tok, **fwd})
+    check("the key from before no longer works (the new one replaced it)", s == 403, (s, b))
+    s, hd, b = req("POST", "/api/unlock", {"key": NEW}, headers={**tok, **fwd})
+    check("the new key works", s == 200 and jbody(b).get("ok") is True, (s, b))
+    s, hd, b = req("POST", "/api/unlock", {"key": good}, headers={**tok, **fwd})
+    check("the same code a second time doesn't", s == 403 and jbody(b) == {"ok": False, "triesLeft": 4,
+          "error": "That didn't work. 4 tries left."}, (s, b))
+    s, hd, b = req("POST", "/api/unlock", {"key": "000000"}, headers=tok)
+    check("at home 6 digits are just a wrong key, and don't count", s == 403 and jbody(b).get("error") == WRONG_KEY, (s, b))
+    s, hd, b = req("POST", "/api/unlock", {"key": "000000"}, headers={**tok, **fwd})
+    check("...through the tunnel the count goes on from 4", jbody(b).get("triesLeft") == 3, b)
+    req("POST", "/api/unlock", {"key": "000000"}, headers={**tok, **fwd})
+    s, hd, b = req("POST", "/api/unlock", {"key": "000000"}, headers={**tok, **fwd})
+    check("...1 try left: 'try', not 'tries'", jbody(b).get("error") == "That didn't work. 1 try left.", b)
+    s, hd, b = req("POST", "/api/unlock", {"key": "000000"}, headers={**tok, **fwd})
+    j = jbody(b)
+    check("the fifth wrong code pauses codes, saying until when", s == 403 and j.get("pausedUntil", 0) > time.time()
+          and j.get("error", "").startswith("Too many tries. Codes work again at ") and j["error"].endswith(". Your access key still works."), (s, b))
+    s, hd, b = req("POST", "/api/unlock", {"key": code_at(SEC, time.time() + 30)}, headers={**tok, **fwd})
+    check("while paused, a code doesn't sign in", s == 403 and "pausedUntil" in jbody(b), (s, b))
+    s, hd, b = req("POST", "/api/unlock", {"key": NEW}, headers={**tok, **fwd})
+    check("...but the access key does", s == 200 and jbody(b).get("ok") is True, (s, b))
+    time.sleep(3.2)
+    s, hd, b = req("POST", "/api/unlock", {"key": "000000"}, headers={**tok, **fwd})
+    check("after the pause, codes are tried again", jbody(b).get("triesLeft") == 4, b)
+    s, hd, b = req("POST", "/mac/totp/off", {}, headers=mac)
+    check("off at the Mac", s == 200 and "removed" in jbody(b).get("message", ""), (s, b))
+    s, hd, b = req("POST", "/api/unlock", {"key": code_at(SEC, time.time())}, headers={**tok, **fwd})
+    check("...and codes are just wrong keys again", s == 403 and jbody(b).get("error") == WRONG_KEY, (s, b))
+    s, hd, b = req("POST", "/mac/status", {}, headers=mac)
+    check("status: not set up", jbody(b).get("authenticator") is False, b)
 finally:
     srv.terminate()
     try:
